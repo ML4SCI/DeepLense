@@ -1,0 +1,7 @@
+numpy
+scipy
+scikit-image
+matplotlib
+astropy
+lenstronomy>=1.11
+pytest
