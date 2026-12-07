@@ -84,7 +84,8 @@ class SersicProfiler(torch.nn.Module):
         x_center_LR, y_center_LR = self.origin_shift(x_center_LR, x/2)*resolution, self.origin_shift(y_center_LR, y/2)*resolution
 
         S_lens = self.sersic_law(theta_x_source.reshape(1,-1).repeat(B,1), theta_y_source.reshape(1,-1).repeat(B,1), x_center_LR.view(B,-1), y_center_LR.view(B,-1), R_sersic) #no gradient
-        S_lens = (S_lens - torch.min(S_lens, dim=-1)[0].view(B,1))/(torch.max(S_lens, dim=-1)[0].view(B,1)-torch.min(S_lens, dim=-1)[0].view(B,1))
+        # min-max scaling; clamping (max - min) keeps constant rows finite (-> 0) instead of 0/0 = NaN
+        S_lens = (S_lens - torch.min(S_lens, dim=-1)[0].view(B,1))/(torch.max(S_lens, dim=-1)[0].view(B,1)-torch.min(S_lens, dim=-1)[0].view(B,1)).clamp_min(torch.finfo(S_lens.dtype).eps)
         return S_lens
 
     def create_lensing(self, LR, alpha_r, alpha_r_interpolated, resolution, resolution_, magnification, R_sersic = None):
@@ -143,11 +144,12 @@ class SersicProfiler(torch.nn.Module):
         I_lens = self.sersic_law(beta_x_source.view(B,-1), beta_y_source.view(B,-1), x_center_LR.view(B,1), y_center_LR.view(B,1), R_sersic) #gradient flow
         S_lens = self.sersic_law(theta_x_source.reshape(1,-1).repeat(B,1), theta_y_source.reshape(1,-1).repeat(B,1), x_center_LR.view(B,-1), y_center_LR.view(B,-1), R_sersic) #no gradient
 
-        I_lens_LR = (I_lens_LR - torch.min(I_lens_LR, dim=-1)[0].view(B,1))/(torch.max(I_lens_LR, dim=-1)[0].view(B,1)-torch.min(I_lens_LR, dim=-1)[0].view(B,1))
-        S_lens = (S_lens - torch.min(S_lens, dim=-1)[0].view(B,1))/(torch.max(S_lens, dim=-1)[0].view(B,1)-torch.min(S_lens, dim=-1)[0].view(B,1))
-        I_lens = (I_lens - torch.min(I_lens, dim=-1)[0].view(B,1))/(torch.max(I_lens, dim=-1)[0].view(B,1)-torch.min(I_lens, dim=-1)[0].view(B,1))
+        # min-max scaling; clamping (max - min) keeps constant rows finite (-> 0) instead of 0/0 = NaN
+        I_lens_LR = (I_lens_LR - torch.min(I_lens_LR, dim=-1)[0].view(B,1))/(torch.max(I_lens_LR, dim=-1)[0].view(B,1)-torch.min(I_lens_LR, dim=-1)[0].view(B,1)).clamp_min(torch.finfo(I_lens_LR.dtype).eps)
+        S_lens = (S_lens - torch.min(S_lens, dim=-1)[0].view(B,1))/(torch.max(S_lens, dim=-1)[0].view(B,1)-torch.min(S_lens, dim=-1)[0].view(B,1)).clamp_min(torch.finfo(S_lens.dtype).eps)
+        I_lens = (I_lens - torch.min(I_lens, dim=-1)[0].view(B,1))/(torch.max(I_lens, dim=-1)[0].view(B,1)-torch.min(I_lens, dim=-1)[0].view(B,1)).clamp_min(torch.finfo(I_lens.dtype).eps)
         source_profile_regenerated = source_profile_regenerated.view(B,-1)
-        source_profile_regenerated = (source_profile_regenerated - torch.min(source_profile_regenerated, dim=-1)[0].view(B,1))/(torch.max(source_profile_regenerated, dim=-1)[0].view(B,1)-torch.min(source_profile_regenerated, dim=-1)[0].view(B,1))
+        source_profile_regenerated = (source_profile_regenerated - torch.min(source_profile_regenerated, dim=-1)[0].view(B,1))/(torch.max(source_profile_regenerated, dim=-1)[0].view(B,1)-torch.min(source_profile_regenerated, dim=-1)[0].view(B,1)).clamp_min(torch.finfo(source_profile_regenerated.dtype).eps)
 
 
         I_lens_LR = I_lens_LR.view(B,1,x,y)
@@ -215,7 +217,12 @@ class SersicProfiler(torch.nn.Module):
         else:
             amp, n_sersic = self.sersic_args[:2]
         b_n = 1.999*n_sersic-0.327
-        R = torch.sqrt(torch.pow(x-x_center,2)+torch.pow(y-y_center,2))
+        # eps keeps R > 0, so d/dx sqrt (0/0) and d/dR R**(1/n - 1) (inf for n > 1) stay finite at the centre
+        # (x == x_center, y == y_center). It is far below float32 resolution for any R > 0: the profile is unchanged there.
+        eps = 1e-24
+        R = torch.sqrt(torch.pow(x-x_center,2)+torch.pow(y-y_center,2)+eps)
+        # R_sersic is a divisor: floor it at the smallest possible R so that R/R_sersic can never be 0/0 or x/0
+        R_sersic = R_sersic.clamp_min(eps**0.5) if torch.is_tensor(R_sersic) else max(R_sersic, eps**0.5)
         I = amp*torch.pow(torch.e,-b_n*(torch.pow(R/R_sersic,1/n_sersic)-1))
         return I
     
