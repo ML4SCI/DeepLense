@@ -253,6 +253,21 @@ class SersicProfiler(torch.nn.Module):
             amp, n_sersic, R_sersic = self.sersic_args
         else:
             amp, n_sersic = self.sersic_args[:2]
+
+        # Promote half-precision (float16/bfloat16) inputs to float32 for the full evaluation so eps=1e-24,
+        # sqrt(eps), and intermediate radial derivatives stay representable without underflow or overflow.
+        tensor_args = [t for t in (x, y, x_center, y_center, R_sersic, amp, n_sersic) if torch.is_tensor(t)]
+        out_dtype = tensor_args[0].dtype if tensor_args else None
+        for t in tensor_args[1:]:
+            out_dtype = torch.promote_types(out_dtype, t.dtype)
+        if out_dtype is not None:
+            compute_dtype = torch.promote_types(out_dtype, torch.float32)
+            if any(t.dtype != compute_dtype for t in tensor_args):
+                x, y, x_center, y_center, R_sersic, amp, n_sersic = (
+                    t.to(compute_dtype) if torch.is_tensor(t) and t.dtype != compute_dtype else t
+                    for t in (x, y, x_center, y_center, R_sersic, amp, n_sersic)
+                )
+
         b_n = 1.999*n_sersic-0.327
         # eps keeps R > 0, so d/dx sqrt (0/0) and d/dR R**(1/n - 1) (inf for n > 1) stay finite at the centre
         # (x == x_center, y == y_center). It is far below float32 resolution for any R > 0: the profile is unchanged there.
@@ -261,7 +276,7 @@ class SersicProfiler(torch.nn.Module):
         # R_sersic is a divisor: floor it at the smallest possible R so that R/R_sersic can never be 0/0 or x/0
         R_sersic = R_sersic.clamp_min(eps**0.5) if torch.is_tensor(R_sersic) else max(R_sersic, eps**0.5)
         I = amp*torch.pow(torch.e,-b_n*(torch.pow(R/R_sersic,1/n_sersic)-1))
-        return I
+        return I.to(out_dtype) if out_dtype is not None and out_dtype.is_floating_point and I.dtype != out_dtype else I
     
     def forward(self, alpha, LR, R_sersic = None):
         """

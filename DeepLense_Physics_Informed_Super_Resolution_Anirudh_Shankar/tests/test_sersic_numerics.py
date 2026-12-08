@@ -29,6 +29,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 FAMILIES = ["DC", "GAN", "RCAN", "sparse", "fGAN", "vanilla"]
 N_VALUES = [0.5, 1.0, 4.0]
 DTYPES = [torch.float32, torch.float64]
+HALF_DTYPES = [torch.float16, torch.bfloat16]
 GRAD_NAMES = ("x", "y", "x_center", "y_center", "R_sersic", "amp", "n_sersic")
 
 # Sersic centre and sample points. The first point sits exactly on the centre (R = 0);
@@ -88,16 +89,17 @@ def patched_sersic(family):
     return law
 
 
-def eval_with_grads(law, n, dtype, include_origin, R_sersic=0.25):
+def eval_with_grads(law, n, dtype, include_origin, R_sersic=0.25, amp=1.3, points=None):
     """Evaluate ``law`` and backprop ``I.sum()``; returns (I, {name: grad}) for all 7 inputs."""
-    points = ([CENTER] if include_origin else []) + POINTS_OFF_CENTER
+    if points is None:
+        points = ([CENTER] if include_origin else []) + POINTS_OFF_CENTER
     leaves = {
         "x": torch.tensor([[p[0] for p in points]], dtype=dtype, requires_grad=True),
         "y": torch.tensor([[p[1] for p in points]], dtype=dtype, requires_grad=True),
         "x_center": torch.tensor([[CENTER[0]]], dtype=dtype, requires_grad=True),
         "y_center": torch.tensor([[CENTER[1]]], dtype=dtype, requires_grad=True),
         "R_sersic": torch.tensor(R_sersic, dtype=dtype, requires_grad=True),
-        "amp": torch.tensor(1.3, dtype=dtype, requires_grad=True),
+        "amp": torch.tensor(amp, dtype=dtype, requires_grad=True),
         "n_sersic": torch.tensor(n, dtype=dtype, requires_grad=True),
     }
     intensity = law(**leaves)
@@ -160,6 +162,20 @@ class TestOriginalLogicFails:
         out.sum().backward()
         assert not torch.isfinite(t.grad).all()
 
+    def test_unpromoted_float16_eps_underflows_at_origin(self):
+        # 1e-24 underflows to 0.0 in float16, so unpromoted stabilization still yields NaN at R = 0
+        def unpromoted_sersic(x, y, x_center, y_center, R_sersic, amp, n_sersic):
+            b_n = 1.999 * n_sersic - 0.327
+            eps = 1e-24
+            R = torch.sqrt(torch.pow(x - x_center, 2) + torch.pow(y - y_center, 2) + eps)
+            return amp * torch.pow(torch.e, -b_n * (torch.pow(R / R_sersic, 1 / n_sersic) - 1))
+
+        _, grads = eval_with_grads(
+            unpromoted_sersic, 4.0, torch.float16, include_origin=True, points=[CENTER]
+        )
+        for name in ("x", "y", "R_sersic"):
+            assert torch.isnan(grads[name]).any(), f"expected NaN grad for {name} in unpromoted float16"
+
 
 # --------------------------------------------------------------------------------------
 # fix 1: sersic_law
@@ -216,6 +232,70 @@ class TestSersicLaw:
         explicit = profiler.sersic_law(x, y, *center, 0.25)
         torch.testing.assert_close(from_args, explicit)
         assert torch.isfinite(from_args).all()
+
+    @pytest.mark.parametrize("dtype", HALF_DTYPES)
+    @pytest.mark.parametrize("n", N_VALUES)
+    def test_half_precision_center_gradients_are_finite(self, family, n, dtype):
+        intensity, grads = eval_with_grads(
+            patched_sersic(family), n, dtype, include_origin=True, points=[CENTER]
+        )
+        assert intensity.dtype == dtype
+        assert torch.isfinite(intensity).all()
+        for name in GRAD_NAMES:
+            assert grads[name] is not None, f"no gradient reached {name}"
+            assert torch.isfinite(grads[name]).all(), f"non-finite gradient for {name} (n={n}, {dtype})"
+
+    @pytest.mark.parametrize("dtype,rtol", [(torch.float16, 2e-3), (torch.bfloat16, 1e-2)])
+    @pytest.mark.parametrize("n", N_VALUES)
+    def test_half_precision_with_off_center_points_finite_and_accurate(self, family, n, dtype, rtol):
+        # Use amp=1.0 so analytical dI/dx at R=0.002 (~6.2e4) stays within float16 finite range (<=65504)
+        intensity, grads = eval_with_grads(
+            patched_sersic(family), n, dtype, include_origin=True, amp=1.0
+        )
+        assert intensity.dtype == dtype
+        assert torch.isfinite(intensity).all()
+        for name in GRAD_NAMES:
+            assert torch.isfinite(grads[name]).all(), f"non-finite gradient for {name} (n={n}, {dtype})"
+
+        # Compare against exact float32 evaluation of the same half-precision-quantized inputs
+        # (atol=1e-7 covers Gaussian tail values below float16 min subnormal ~5.96e-8)
+        off_pts = POINTS_OFF_CENTER
+        ref = original_sersic(
+            torch.tensor([[p[0] for p in off_pts]], dtype=dtype).float(),
+            torch.tensor([[p[1] for p in off_pts]], dtype=dtype).float(),
+            torch.tensor([[CENTER[0]]], dtype=dtype).float(),
+            torch.tensor([[CENTER[1]]], dtype=dtype).float(),
+            torch.tensor(0.25, dtype=dtype).float(),
+            torch.tensor(1.0, dtype=dtype).float(),
+            torch.tensor(n, dtype=dtype).float(),
+        )
+        torch.testing.assert_close(intensity[:, 1:].float(), ref, rtol=rtol, atol=1e-7)
+
+    @pytest.mark.parametrize("dtype", HALF_DTYPES)
+    @pytest.mark.parametrize("n", N_VALUES)
+    def test_half_precision_zero_half_light_radius_stays_finite(self, family, n, dtype):
+        intensity, grads = eval_with_grads(
+            patched_sersic(family), n, dtype, include_origin=True, R_sersic=0.0, points=[CENTER]
+        )
+        assert intensity.dtype == dtype
+        assert torch.isfinite(intensity).all()
+        for name in GRAD_NAMES:
+            assert torch.isfinite(grads[name]).all(), f"non-finite gradient for {name} with R_sersic=0 ({dtype})"
+
+    @pytest.mark.parametrize("dtype", HALF_DTYPES)
+    def test_mixed_precision_float32_coords_and_half_R_sersic_stays_finite(self, family, dtype):
+        x = torch.tensor([[CENTER[0], 0.55]], dtype=torch.float32, requires_grad=True)
+        y = torch.tensor([[CENTER[1], -0.2]], dtype=torch.float32, requires_grad=True)
+        xc = torch.tensor([[CENTER[0]]], dtype=torch.float32, requires_grad=True)
+        yc = torch.tensor([[CENTER[1]]], dtype=torch.float32, requires_grad=True)
+        R_sersic = torch.tensor(0.0, dtype=dtype, requires_grad=True)
+        profiler = make_profiler(family, sersic_args=[1.0, 4.0, 0.25])
+        intensity = profiler.sersic_law(x, y, xc, yc, R_sersic)
+        assert intensity.dtype == torch.float32
+        assert torch.isfinite(intensity).all()
+        intensity.sum().backward()
+        for t in (x, y, xc, yc, R_sersic):
+            assert torch.isfinite(t.grad).all()
 
 
 # --------------------------------------------------------------------------------------
