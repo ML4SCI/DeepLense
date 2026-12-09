@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="Images_for_README/deeplense-astrophysics-banner-vector-v1.svg" width="100%" alt="DeepLense: open research in strong gravitational lensing, dark matter, and machine learning">
+  <picture>
+    <source media="(max-width: 640px)" srcset="Images_for_README/deeplense-header-mobile.svg">
+    <img src="Images_for_README/deeplense-header.svg" width="100%" alt="DeepLense — Building AI for scientific discovery. A simulated gravitational lens in brightness relief. Machine Learning for Science (ML4SCI), Google Summer of Code and The University of Alabama.">
+  </picture>
 </p>
 
 <p align="center">
