@@ -127,6 +127,39 @@ class TestPhysicsInformedEncoder(unittest.TestCase):
         loss.backward()
         self.assertIsNotNone(img.grad)
 
+    def test_construct_cpu_move_and_forward(self):
+        """Models constructed on CPU must run forward() after .to(device)."""
+        if torch.backends.mps.is_available():
+            target_device = torch.device("mps")
+        elif torch.cuda.is_available():
+            target_device = torch.device("cuda")
+        else:
+            target_device = torch.device("cpu")
+
+        img_size, num_patches, embed_dim = 4, 3, 4
+        for cls in (PhysicsInformedEncoder, ChangedPhysicsInformedEncoder):
+            model = cls(
+                image_size=img_size,
+                patch_size=2,
+                embedding_dim=embed_dim,
+                num_patches=num_patches,
+                num_heads=2,
+                hidden_dim=16,
+                transformer_block_activation_function=torch.nn.GELU,
+                num_transformer_block=1,
+                device=torch.device("cpu"),
+                k_max=1.2,
+                k_min=0.8,
+            ).to(target_device)
+
+            images = torch.randn(1, img_size, img_size)
+            patches = torch.randn(1, 1 + num_patches, embed_dim)
+            distortion = torch.randn(1, img_size, img_size)
+
+            out_k, out_src = model(images, patches, distortion=distortion)
+            self.assertEqual(out_k.device.type, target_device.type)
+            self.assertEqual(out_src.device.type, target_device.type)
+
 
 if __name__ == "__main__":
     unittest.main()

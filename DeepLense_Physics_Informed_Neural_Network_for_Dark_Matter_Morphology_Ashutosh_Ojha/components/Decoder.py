@@ -145,8 +145,10 @@ class Decoder(nn.Module):
         Returns:
             Tensor: Model predictions with shape (batch_size, num_classes).
         """
-        images = images.to(self.device)
-        distortions = distortions.to(self.device)
+        param = next(self.parameters(), None)
+        device = param.device if param is not None else torch.device(self.device)
+        images = images.to(device)
+        distortions = distortions.to(device)
         batch_size = images.size(0)
         distortions = distortions.view(batch_size,1,self.image_size,self.image_size)
 
@@ -155,7 +157,7 @@ class Decoder(nn.Module):
         
         info,lens_corrected_images = self.encoder(images, initial_patches,distortions)
         source = lens_corrected_images.view(batch_size,1,64,64)
-        source = source.to(self.device)
+        source = source.to(device)
         
         image_feats = self.decoder1(images)
         source_feats = self.decoder1(source)

@@ -146,8 +146,10 @@ class Lensiformer(nn.Module):
         Returns:
             Tensor: Model predictions with shape (batch_size, num_classes).
         """
-        images = images.to(self.device)
-        distortions = distortions.to(self.device)
+        param = next(self.parameters(), None)
+        device = param.device if param is not None else torch.device(self.device)
+        images = images.to(device)
+        distortions = distortions.to(device)
         batch_size = images.size(0)
 
         # Tokenize input images into patches
@@ -159,7 +161,7 @@ class Lensiformer(nn.Module):
         
         info,lens_corrected_images = self.encoder(images, initial_patches,distortions)
         source = lens_corrected_images.view(batch_size,1,64,64)
-        source = source.to(self.device)
+        source = source.to(device)
         
         source_patches = self.secondary_tokenizer(source)
         concatenated = torch.concat((dis_patches,source_patches-initial_patches),dim=2)

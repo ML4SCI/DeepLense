@@ -77,7 +77,7 @@ class PhysicsInformedEncoder(nn.Module):
             centre_x = centre_x.item()
             centre_y = centre_y.item()
 
-        target_device = image.device if isinstance(image, torch.Tensor) else self.device
+        target_device = image.device if isinstance(image, torch.Tensor) else self._runtime_device()
         range_indices_x = torch.arange(-(centre_x - 1), length - (centre_x - 1), device=target_device)
         range_indices_y = torch.arange(-(centre_y - 1), width - (centre_y - 1), device=target_device)
 
@@ -140,10 +140,20 @@ class PhysicsInformedEncoder(nn.Module):
 
         return sourceimage
 
+    def _runtime_device(self) -> torch.device:
+        param = next(self.parameters(), None)
+        if param is not None:
+            return param.device
+        buf = next(self.buffers(), None)
+        if buf is not None:
+            return buf.device
+        return torch.device(self.device)
+
     def forward(self, input_images, patches, distortion=None):
         # Move tensors to the appropriate device
-        input_images = input_images.to(self.device)
-        patches = patches.to(self.device)
+        device = self._runtime_device()
+        input_images = input_images.to(device)
+        patches = patches.to(device)
 
         batch_size = input_images.shape[0]
 
@@ -155,7 +165,7 @@ class PhysicsInformedEncoder(nn.Module):
         # Extract output components from k_sigmoid
         k_sigmoid = k_sigmoid.view(batch_size, self.image_size, self.image_size)
         if distortion is not None:
-            distortion = distortion.to(self.device).view(batch_size, self.image_size, self.image_size)
+            distortion = distortion.to(device).view(batch_size, self.image_size, self.image_size)
             einstein_angle = k_sigmoid * distortion
         else:
             einstein_angle = k_sigmoid
