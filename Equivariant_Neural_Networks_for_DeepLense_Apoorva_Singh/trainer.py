@@ -59,7 +59,8 @@ class ECNN(object):
         self.current_time = current_time
 
         if mode == 'Test':
-            self.model.load_state_dict(torch.load('{}/best-model-parameters.pt'.format(os.path.join(self.log_dir,self.current_time),map_location=self.device)))
+            checkpoint_path = os.path.join(self.log_dir, self.current_time, 'best-model-parameters.pt')
+            self.model.load_state_dict(torch.load(checkpoint_path, map_location=self.device))
 
 
 
@@ -229,7 +230,7 @@ class ECNN(object):
                 correct += (prediction == t).sum().item()
                 print(correct/total*100)
 
-                one_hot_t = self.__to_one_hot_vector(3,t.cpu().numpy())
+                one_hot_t = self.__to_one_hot_vector(self.n_classes, t.cpu().numpy())
                 label_true_arr.append(one_hot_t)
 
         y_test = []
@@ -363,17 +364,19 @@ class ECNN(object):
 
 
         inv_map = {v: k for k, v in testset.class_to_idx.items()}
+        class_labels = list(range(self.n_classes))
+        class_names = [inv_map.get(i, str(i)) for i in class_labels]
 
-        cnf_matrix = confusion_matrix(y_true, y_pred, labels=[0, 1, 2])
+        cnf_matrix = confusion_matrix(y_true, y_pred, labels=class_labels)
 
         np.set_printoptions(precision=2)
 
         # Plot non-normalized confusion matrix
         plt.figure()
         if self.use_CNN == False:
-            self.__plot_confusion_matrix(cnf_matrix, classes=[inv_map[0], inv_map[1], inv_map[2]],save_path = "{}/CM.png".format(os.path.join(self.log_dir, self.current_time)),title='Confusion matrix for '+self.sym_group[0]+str(self.N))
+            self.__plot_confusion_matrix(cnf_matrix, classes=class_names,save_path = "{}/CM.png".format(os.path.join(self.log_dir, self.current_time)),title='Confusion matrix for '+self.sym_group[0]+str(self.N))
         else:
-            self.__plot_confusion_matrix(cnf_matrix, classes=[inv_map[0], inv_map[1], inv_map[2]],save_path = "{}/CM.png".format(os.path.join(self.log_dir, self.current_time)),title='Confusion matrix for ResNet-18')
+            self.__plot_confusion_matrix(cnf_matrix, classes=class_names,save_path = "{}/CM.png".format(os.path.join(self.log_dir, self.current_time)),title='Confusion matrix for ResNet-18')
             
 
 
