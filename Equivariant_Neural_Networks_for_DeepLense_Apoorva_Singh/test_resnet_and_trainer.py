@@ -91,6 +91,40 @@ class TestEquivariantResNetAndTrainer(unittest.TestCase):
             self.assertEqual(one_hot[1, 2], 1)
             self.assertEqual(one_hot[2, 4], 1)
 
+    def test_trainer_plot_cm_five_classes(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            import logging
+            from types import SimpleNamespace
+            from unittest.mock import patch
+
+            logger = logging.getLogger("TestLogger")
+            ts = "test_cm"
+            os.makedirs(os.path.join(tmpdir, ts), exist_ok=True)
+            trainer = ECNN(
+                logger=logger,
+                log_dir=tmpdir,
+                current_time=ts,
+                n_classes=5,
+                device=self.device,
+                use_CNN=True,
+                mode='Train',
+            )
+            testset = SimpleNamespace(
+                class_to_idx={f"cls_{i}": i for i in range(5)}
+            )
+            x = torch.randn(5, 1, 64, 64)
+            t = torch.tensor([0, 1, 2, 3, 4])
+            test_loader = [(x, t)]
+
+            with patch.object(trainer, "_ECNN__plot_confusion_matrix") as mock_plot:
+                trainer.plot_CM(testset, test_loader)
+                mock_plot.assert_called_once()
+                cm = mock_plot.call_args[0][0]
+                classes = mock_plot.call_args[1]["classes"]
+                self.assertEqual(cm.shape, (5, 5))
+                self.assertEqual(cm.sum(), 5)
+                self.assertEqual(classes, [f"cls_{i}" for i in range(5)])
+
 
 if __name__ == '__main__':
     unittest.main()
