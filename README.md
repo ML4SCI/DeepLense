@@ -1,7 +1,9 @@
 <p align="center">
   <picture>
-    <source media="(max-width: 640px)" srcset="Images_for_README/deeplense-header-mobile.svg">
-    <img src="Images_for_README/deeplense-header.svg" width="100%" alt="DeepLense — Building AI for scientific discovery. A simulated gravitational lens in brightness relief. Machine Learning for Science (ML4SCI), Google Summer of Code and The University of Alabama.">
+    <source media="(max-width: 640px) and (prefers-reduced-motion: reduce)" srcset="Images_for_README/deeplense-header-mobile.svg">
+    <source media="(max-width: 640px)" srcset="Images_for_README/deeplense-header-mobile.webp">
+    <source media="(prefers-reduced-motion: reduce)" srcset="Images_for_README/deeplense-header.svg">
+    <img src="Images_for_README/deeplense-header.webp" width="100%" alt="DeepLense — Building AI for scientific discovery. A simulated gravitational lens in brightness relief. Machine Learning for Science (ML4SCI), Google Summer of Code and The University of Alabama.">
   </picture>
 </p>
 
