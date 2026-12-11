@@ -45,6 +45,7 @@ class TimmModelSimple(torch.nn.Module):
         self.backbone = timm.create_model(
             name, pretrained=pretrained, in_chans=in_chans, num_classes=num_classes
         )
+        self.representation_features = self.backbone.get_classifier().in_features
         for param in self.backbone.parameters():
             param.requires_grad = tune
         if (
@@ -61,7 +62,7 @@ class TimmModelSimple(torch.nn.Module):
         self.num_classes = num_classes
 
     def get_representation_features(self):
-        return self.backbone.get_classifier().in_features
+        return self.representation_features
 
     def forward(self, img):
         return self.backbone(img)
@@ -69,34 +70,31 @@ class TimmModelSimple(torch.nn.Module):
 
 class TimmModelComplex(TimmModelSimple):
     """
-    Timm model backbone with a multi-layer classifier appended to it
-
-    Parameters
-    ----------
-    args : Arguments to the base class (See TimmModelSimple for the parameter description)
-    dropout_rate : float
-        Dropout rate for the classifier
+    Timm model backbone with a multi-layer classifier appended to it.
     """
 
-    def __init__(self, *args, dropout_rate=0.5, **kwargs):
+    def __init__(self, *args, dropout_rate=0.3, **kwargs):
         super().__init__(*args, **kwargs)
-        # in_features = self.backbone.get_classifier().in_features
-        # self.backbone.reset_classifier(0)
+
+        in_features = self.get_representation_features()
+        self.backbone.reset_classifier(0)
+
         self.classifier = Sequential(
-            Flatten(),
-            LazyLinear(1024),
+            Linear(in_features, 1024),
             PReLU(),
             BatchNorm1d(1024),
-            Dropout(0.5),
+            Dropout(p=dropout_rate),
+
             Linear(1024, 512),
             BatchNorm1d(512),
             PReLU(),
-            Dropout(0.5),
+            Dropout(p=dropout_rate),
+
             Linear(512, 128),
             PReLU(),
             BatchNorm1d(128),
-            Dropout(0.3),
-            Linear(128, self.num_classes),
+
+            Linear(128, self.num_classes)
         )
 
     def forward(self, img):
