@@ -39,11 +39,14 @@ def preprocess_lens_image(image):
     kernel_x = torch.tensor(
         [[[-0.5, 0.0, 0.5]]],
         dtype=log_contrast.dtype,
+        device=log_contrast.device,
     )
     kernel_y = torch.tensor(
         [[[-0.5], [0.0], [0.5]]],
         dtype=log_contrast.dtype,
+        device=log_contrast.device,
     )
+
 
     mixed_gradient = F.conv2d(log_contrast.unsqueeze(0), kernel_x.unsqueeze(0), padding=(0, 1))
     mixed_gradient = F.conv2d(mixed_gradient, kernel_y.unsqueeze(0), padding=(1, 0))
@@ -87,18 +90,7 @@ class LensDataset(Dataset):
             print(f"148 at {image_path}")
         return preprocess_lens_image(image), raw
     
-train_dataset = LensDataset(root=ROOT, split='train') 
-val_dataset = LensDataset(root=ROOT, split='val')
 
-train_dataloader = DataLoader(train_dataset, 
-                              batch_size=BATCH_SIZE, 
-                              num_workers=NUM_WORKERS,
-                              shuffle=True)
-
-val_dataloader = DataLoader(val_dataset, 
-                              batch_size=BATCH_SIZE, 
-                              num_workers=NUM_WORKERS,
-                              shuffle=False)
 
 
 def total_variation(x):
@@ -166,6 +158,20 @@ def validate(model, dataloader):
 
 
 def main():
+
+    train_dataset = LensDataset(root=ROOT, split='train') 
+    val_dataset = LensDataset(root=ROOT, split='val')
+
+    train_dataloader = DataLoader(train_dataset, 
+                                batch_size=BATCH_SIZE, 
+                                num_workers=NUM_WORKERS,
+                                shuffle=True)
+
+    val_dataloader = DataLoader(val_dataset, 
+                                batch_size=BATCH_SIZE, 
+                                num_workers=NUM_WORKERS,
+                                shuffle=False)
+
     model = LensModel(64, 16, 1).to(DEVICE)
     optimiser = optim.SGD(model.parameters(), 
                             weight_decay=1e-4,
