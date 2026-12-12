@@ -45,12 +45,13 @@ class SelfAttention(nn.Module):
         )
 
     def forward(self, x):
-        x = x.view(-1, self.channels, self.size * self.size).swapaxes(1, 2)
+        batch_size, channels, height, width = x.shape
+        x = x.reshape(batch_size, channels, height * width).swapaxes(1, 2)
         x_ln = self.ln(x)
         attention_value, _ = self.mha(x_ln, x_ln, x_ln)
         attention_value = attention_value + x
         attention_value = self.ff_self(attention_value) + attention_value
-        return attention_value.swapaxes(2, 1).view(-1, self.channels, self.size, self.size)
+        return attention_value.swapaxes(2, 1).reshape(batch_size, channels, height, width)
 
 class DoubleConv(nn.Module):
     def __init__(self, in_channels, out_channels, mid_channels=None, residual=False):
@@ -147,9 +148,10 @@ class UNet(nn.Module):
         self.outc = nn.Conv2d(64, c_out, kernel_size=1)
 
     def pos_encoding(self, t, channels):
+        dtype = t.dtype if t.is_floating_point() else torch.float32
         inv_freq = 1.0 / (
             10000
-            ** (torch.arange(0, channels, 2, device=self.device).float() / channels)
+            ** (torch.arange(0, channels, 2, device=t.device, dtype=dtype) / channels)
         )
         pos_enc_a = torch.sin(t.repeat(1, channels // 2) * inv_freq)
         pos_enc_b = torch.cos(t.repeat(1, channels // 2) * inv_freq)
@@ -157,7 +159,7 @@ class UNet(nn.Module):
         return pos_enc
 
     def forward(self, x, t, cond):
-        t = t.unsqueeze(-1).type(torch.float)
+        t = t.unsqueeze(-1).to(device=x.device, dtype=x.dtype)
         t = self.pos_encoding(t, self.time_dim)
 
         x1 = self.inc(x)
@@ -182,7 +184,9 @@ class UNet(nn.Module):
         return output
     
 class Diffusion:
-    def __init__(self, noise_steps=1000, beta_start=1e-4, beta_end=0.02, img_size=64, device="cuda"):
+    def __init__(self, noise_steps=1000, beta_start=1e-4, beta_end=0.02, img_size=64, device=None):
+        if device is None:
+            device = "cuda" if torch.cuda.is_available() else "cpu"
         self.noise_steps = noise_steps
         self.beta_start = beta_start
         self.beta_end = beta_end
@@ -197,8 +201,10 @@ class Diffusion:
         return torch.linspace(self.beta_start, self.beta_end, self.noise_steps)
 
     def noise_images(self, x, t):
-        sqrt_alpha_hat = torch.sqrt(self.alpha_hat[t])[:, None, None, None]
-        sqrt_one_minus_alpha_hat = torch.sqrt(1 - self.alpha_hat[t])[:, None, None, None]
+        t_dev = t.to(x.device)
+        alpha_hat = self.alpha_hat.to(x.device)[t_dev]
+        sqrt_alpha_hat = torch.sqrt(alpha_hat)[:, None, None, None]
+        sqrt_one_minus_alpha_hat = torch.sqrt(1 - alpha_hat)[:, None, None, None]
         Ɛ = torch.randn_like(x)
         return sqrt_alpha_hat * x + sqrt_one_minus_alpha_hat * Ɛ, Ɛ
 
@@ -206,24 +212,47 @@ class Diffusion:
         return torch.randint(low=1, high=self.noise_steps, size=(n,))
 
     def sample(self, model, n, lat):
+        if not isinstance(n, int) or isinstance(n, bool) or n <= 0:
+            raise ValueError(f"n must be a positive integer, got {n}.")
+        if lat.ndim != 4:
+            raise ValueError(f"Expected 4D conditioning tensor lat [B, C, H, W], got shape {tuple(lat.shape)}.")
+        if lat.shape[0] not in (1, n):
+            raise ValueError(f"Batch size mismatch: lat has batch size {lat.shape[0]}, expected 1 or {n}.")
+
         print(f"Sampling {n} new images....")
+        model_param = next(model.parameters(), None)
+        target_device = model_param.device if model_param is not None else lat.device
+        lat = lat.to(target_device)
+
+        alpha_schedule = self.alpha.to(target_device)
+        alpha_hat_schedule = self.alpha_hat.to(target_device)
+        beta_schedule = self.beta.to(target_device)
+
+        was_training = model.training
         model.eval()
-        with torch.no_grad():
-            x = torch.randn((n, 1, self.img_size, self.img_size)).to(self.device)
-            for i in tqdm(reversed(range(1, self.noise_steps)), position=0):
-                t = (torch.ones(n) * i).long().to(self.device)
-                predicted_noise = model(x, t, lat)
-                alpha = self.alpha[t][:, None, None, None]
-                alpha_hat = self.alpha_hat[t][:, None, None, None]
-                beta = self.beta[t][:, None, None, None]
-                if i > 1:
-                    noise = torch.randn_like(x)
-                else:
-                    noise = torch.zeros_like(x)
-                x = 1 / torch.sqrt(alpha) * (x - ((1 - alpha) / (torch.sqrt(1 - alpha_hat))) * predicted_noise) + torch.sqrt(beta) * noise
-        model.train()
+        try:
+            with torch.no_grad():
+                x = torch.randn((n, 1, self.img_size, self.img_size), device=target_device, dtype=lat.dtype)
+                for i in tqdm(reversed(range(1, self.noise_steps)), position=0):
+                    t = torch.full((n,), i, dtype=torch.long, device=target_device)
+                    predicted_noise = model(x, t, lat)
+                    alpha = alpha_schedule[t][:, None, None, None]
+                    alpha_hat = alpha_hat_schedule[t][:, None, None, None]
+                    beta = beta_schedule[t][:, None, None, None]
+                    if i > 1:
+                        noise = torch.randn_like(x)
+                    else:
+                        noise = torch.zeros_like(x)
+                    x = 1 / torch.sqrt(alpha) * (x - ((1 - alpha) / (torch.sqrt(1 - alpha_hat))) * predicted_noise) + torch.sqrt(beta) * noise
+        finally:
+            if was_training:
+                model.train()
+
         x = (x.clamp(-1, 1) + 1) / 2
-        x = (x - torch.amin(x))/(torch.amax(x) - torch.amin(x))
+        x_min = torch.amin(x, dim=(1, 2, 3), keepdim=True)
+        x_max = torch.amax(x, dim=(1, 2, 3), keepdim=True)
+        denom = x_max - x_min
+        x = torch.where(denom > 0, (x - x_min) / denom.clamp(min=1e-12), torch.zeros_like(x))
         return x
 
 
