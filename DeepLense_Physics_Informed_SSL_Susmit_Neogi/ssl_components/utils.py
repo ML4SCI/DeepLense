@@ -37,13 +37,16 @@ class Physics:
 
         return alpha_x, alpha_y
     def laplacian_2d(self, field):
+        # Five-point discrete Laplacian, unit pixel spacing (h = 1). The previous
+        # kernel was the Sobel first-derivative operator, so this method returned
+        # a first derivative of the field rather than a Laplacian.
         kernel = torch.tensor(
-        [[-1., 0., 1.],
-         [-2., 0., 2.],
-         [-1., 0., 1.]],
+        [[ 0., 1., 0.],
+         [ 1.,-4., 1.],
+         [ 0., 1., 0.]],
         device=field.device,
         dtype=field.dtype
-        ).view(1,1,3,3) / 8.
+        ).view(1,1,3,3)
         return F.conv2d(field, kernel, padding=1)
     @staticmethod
     def lens_prediction(source, alpha):
@@ -71,7 +74,12 @@ class Physics:
     
     def poisson_loss(self, psi_pred, kappa_pred):
         laplacian_psi = self.laplacian_2d(psi_pred)
-        return F.mse_loss(laplacian_psi, 2.0 * kappa_pred)
+        # laplacian_2d() zero-pads, so the 1-pixel border is a padding artefact
+        # rather than a property of the field; evaluate the Poisson residual on
+        # the interior only. laplacian_2d() output shape is unchanged.
+        return F.mse_loss(
+            laplacian_psi[..., 1:-1, 1:-1], 2.0 * kappa_pred[..., 1:-1, 1:-1]
+        )
 
     def deflection_consistency_loss(self, psi_pred):
         alpha_x, alpha_y = self.potential_gradient(psi_pred)
