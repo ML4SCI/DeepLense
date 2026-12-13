@@ -4,7 +4,7 @@ from torch import nn
 from torch import Tensor
 from typing import Tuple, Union, List
 import torchvision.transforms as transforms
-from models import FeedForward, TransformerLSABlock
+from .transformer_lsa_block import TransformerLSABlock
 
 class RelativisticPhysicalInformedEncoder(nn.Module):
     """
@@ -113,12 +113,12 @@ class RelativisticPhysicalInformedEncoder(nn.Module):
         self.transformer.append(nn.Linear(self.num_neurons_flatten,self.profile_size*self.profile_size))
         self.transformer.append(nn.Sigmoid())
 
-        # Create a grid for image coordinates
+        # Create a grid for image coordinates as non-persistent buffers
         x_coordinates = torch.linspace(-self.half_profile_size, self.half_profile_size-1, self.profile_size) * self.pixel_scale
         y_coordinates = torch.linspace(-self.half_profile_size, self.half_profile_size-1, self.profile_size) * self.pixel_scale
-        self.grid_x, self.grid_y = torch.meshgrid(x_coordinates, y_coordinates)
-        self.flat_grid_x = self.grid_x.flatten().to(self.device)
-        self.flat_grid_y = self.grid_y.flatten().to(self.device)
+        self.grid_x, self.grid_y = torch.meshgrid(x_coordinates, y_coordinates, indexing='ij')
+        self.register_buffer("flat_grid_x", self.grid_x.flatten().to(self.device), persistent=False)
+        self.register_buffer("flat_grid_y", self.grid_y.flatten().to(self.device), persistent=False)
 
 
     def forward(self, input_images: Tensor, patches: Tensor)->Tensor:
@@ -156,8 +156,10 @@ class RelativisticPhysicalInformedEncoder(nn.Module):
          # Flatten the input images for easier indexing
         flat_input_images = input_images.view(batch_size, -1)
 
-        # Create a mask for non-zero coordinates in the grid
-        non_zero_mask = (self.flat_grid_x != 0) | (self.flat_grid_y != 0)
+        # Create a mask for non-zero coordinates in the grid on the input device
+        flat_grid_x = self.flat_grid_x.to(input_images.device)
+        flat_grid_y = self.flat_grid_y.to(input_images.device)
+        non_zero_mask = (flat_grid_x != 0) | (flat_grid_y != 0)
 
         # Select only the non-zero indices to match with non_zero_x and non_zero_radius
         k_sigmoid_non_zero = k_sigmoid_flat[:, non_zero_mask]
@@ -169,8 +171,8 @@ class RelativisticPhysicalInformedEncoder(nn.Module):
         k = k_sigmoid_non_zero.view(shape_k_sigmoid_non_zero[0], 1, 1, shape_k_sigmoid_non_zero[1])
 
         # Apply the mask to get non-zero coordinates
-        non_zero_x = self.flat_grid_x[non_zero_mask]
-        non_zero_y = self.flat_grid_y[non_zero_mask]
+        non_zero_x = flat_grid_x[non_zero_mask]
+        non_zero_y = flat_grid_y[non_zero_mask]
 
         # Calculate the radius for non-zero coordinates
         non_zero_radius = torch.sqrt(non_zero_x ** 2 + non_zero_y ** 2)
@@ -186,18 +188,34 @@ class RelativisticPhysicalInformedEncoder(nn.Module):
         shifted_x_idx = torch.round(shifted_x / self.pixel_scale + self.half_profile_size).long()
         shifted_y_idx = torch.round(shifted_y / self.pixel_scale + self.half_profile_size).long()
 
-        # Initialize the output image tensor and flatten it
-        output_images = torch.zeros(batch_size, self.profile_size, self.profile_size).to(self.device)
-        flat_output_images = output_images.view(batch_size, -1)
+        # Route out-of-bounds rays to a discarded sink column to avoid IndexError or row wrapping
+        in_bounds = (
+            (shifted_x_idx >= 0)
+            & (shifted_x_idx < self.profile_size)
+            & (shifted_y_idx >= 0)
+            & (shifted_y_idx < self.profile_size)
+        )
+        num_pixels = self.profile_size * self.profile_size
+        sink_index = num_pixels
+        flat_output_images = torch.zeros(
+            batch_size,
+            num_pixels + 1,
+            device=input_images.device,
+            dtype=input_images.dtype,
+        )
 
         # Calculate 1D indices from shifted_x_idx and shifted_y_idx
-        one_d_indices = shifted_x_idx * self.profile_size + shifted_y_idx
+        one_d_indices = torch.where(
+            in_bounds,
+            shifted_x_idx * self.profile_size + shifted_y_idx,
+            sink_index,
+        ).view(batch_size, -1)
 
         # Flatten the input images for easier indexing
         flat_input_images = input_images.view(batch_size, -1)
 
         # Get the current values at the shifted positions in the flat output images
-        output_values_at_shifted_positions = flat_output_images.gather(1, one_d_indices.view(batch_size, -1))
+        output_values_at_shifted_positions = flat_output_images.gather(1, one_d_indices)
 
         # Get the corresponding values from the original positions in the flat input images
         input_values_at_original_positions = flat_input_images[:, non_zero_mask]
@@ -208,10 +226,10 @@ class RelativisticPhysicalInformedEncoder(nn.Module):
                                     (output_values_at_shifted_positions + input_values_at_original_positions) / 2)
 
         # Assign the updated values back to the flat output images
-        flat_output_images.scatter_(1, one_d_indices.view(batch_size, -1), updated_values)
+        flat_output_images.scatter_(1, one_d_indices, updated_values)
 
-        # Reshape the flat output images back to their original shape
-        output_images = flat_output_images.view(batch_size, self.profile_size, self.profile_size)
+        # Reshape the flat output images back to their original shape (dropping the sink column)
+        output_images = flat_output_images[:, :num_pixels].view(batch_size, self.profile_size, self.profile_size)
 
 
         # Normalize the output images

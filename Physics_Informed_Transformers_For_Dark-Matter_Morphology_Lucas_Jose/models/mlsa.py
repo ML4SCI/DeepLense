@@ -44,9 +44,9 @@ class MultiLocallySelfAttention(nn.Module):
         self.dropout = dropout
         self.device = device
 
-        # Initialize attention mask (a lower triangular matrix with True values)
-        self.attn_mask = torch.eye(1 + self.num_patches, 1 + self.num_patches, dtype=torch.bool, requires_grad=False)
-        self.attn_mask = self.attn_mask.to(device)
+        # Initialize attention mask as a non-persistent buffer so .to(device) moves it without altering state_dict keys
+        attn_mask = torch.eye(1 + self.num_patches, 1 + self.num_patches, dtype=torch.bool, requires_grad=False).to(device)
+        self.register_buffer("attn_mask", attn_mask, persistent=False)
 
         # Initialize multi-head attention layer
         self.mha = nn.MultiheadAttention(embed_dim, num_heads, dropout, batch_first=True)
@@ -67,6 +67,6 @@ class MultiLocallySelfAttention(nn.Module):
         """
 
         # Apply multi-head attention
-        x, _ = self.mha(query, key, value, attn_mask=self.attn_mask)
+        x, _ = self.mha(query, key, value, attn_mask=self.attn_mask.to(query.device))
 
         return x
