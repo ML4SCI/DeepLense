@@ -136,13 +136,13 @@ class ShiftedPatchTokenization(nn.Module):
         """
 
         batch_size = image.size(0)
-
+        target_device = image.device
 
         # generate shifted versions of the image
-        shift_left_up = self.translate_image(image, -self.delta_x, -self.delta_y,self.device)
-        shift_right_up = self.translate_image(image, self.delta_x, -self.delta_y,self.device)
-        shift_left_down = self.translate_image(image, -self.delta_x, self.delta_y,self.device)
-        shift_right_down = self.translate_image(image, self.delta_x, self.delta_y,self.device)
+        shift_left_up = self.translate_image(image, -self.delta_x, -self.delta_y, target_device)
+        shift_right_up = self.translate_image(image, self.delta_x, -self.delta_y, target_device)
+        shift_left_down = self.translate_image(image, -self.delta_x, self.delta_y, target_device)
+        shift_right_down = self.translate_image(image, self.delta_x, self.delta_y, target_device)
 
         # concatenate the original image with its shifted versions
         concatenated_images = torch.cat((image, shift_left_up, shift_right_up, shift_left_down, shift_right_down), dim=1)
@@ -152,16 +152,12 @@ class ShiftedPatchTokenization(nn.Module):
         patches = projected_patches.flatten(2)
         patches = patches.transpose(1, 2)
 
-        patches.to(self.device)
-
         # apply layer normalization to the patches
         patches = self.layer_norm(patches)
 
         # append a learnable "class token" to the beginning of the patch sequence
         cls = self.cls_token.expand(batch_size, -1, -1)
         patches = torch.cat((cls, patches), dim=1)
-
-        patches.to(self.device)
 
         # add learnable positional encodings to the patches
         patches = patches + self.positional_encoding
