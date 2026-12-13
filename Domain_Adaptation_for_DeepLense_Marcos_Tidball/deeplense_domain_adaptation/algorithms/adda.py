@@ -86,7 +86,9 @@ class Adda(Supervised):
         wd = hyperparams['weight_decay']
         cyclic_scheduler = hyperparams['cyclic_scheduler']
         
-        iters = max(len(source_dataloader), len(target_dataloader))
+        iters = min(len(source_dataloader), len(target_dataloader))
+        if iters == 0:
+            raise ValueError("source_dataloader and target_dataloader must be non-empty.")
         
         self.source_encoder.eval()
         self.classifier.eval()
@@ -101,7 +103,7 @@ class Adda(Supervised):
 
         # early stopping variables
         start_epoch = 0
-        best_acc = 0.0
+        best_acc = -1.0
         patience = 15
         bad_epochs = 0
 
@@ -206,7 +208,7 @@ class Adda(Supervised):
                 print(f"reached {bad_epochs} bad epochs, stopping training with best val accuracy of {best_acc}!")
                 break
 
-        best = torch.load(save_path)
+        best = torch.load(save_path, map_location=self.device)
         self.encoder.load_state_dict(best['encoder_weights'])
         self.classifier.load_state_dict(best['classifier_weights'])
         

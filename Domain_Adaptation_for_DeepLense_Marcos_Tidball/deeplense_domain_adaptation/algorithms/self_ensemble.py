@@ -94,7 +94,9 @@ class SelfEnsemble(Supervised):
         target_dataloader_student = target_dataloader
         target_dataloader_teacher = target_dataloader
 
-        iters = max(len(source_dataloader), len(target_dataloader_student), len(target_dataloader_teacher))
+        iters = min(len(source_dataloader), len(target_dataloader_student), len(target_dataloader_teacher))
+        if iters == 0:
+            raise ValueError("All dataloaders must be non-empty.")
 
         # configure optimizers and schedulers
         student_optimizer = optim.Adam(list(self.student_encoder.parameters()) + list(self.student_classifier.parameters()), lr=lr_student, weight_decay=wd)
@@ -104,7 +106,7 @@ class SelfEnsemble(Supervised):
 
         # early stopping variables
         start_epoch = 0
-        best_acc = 0.0
+        best_acc = -1.0
         patience = 15
         bad_epochs = 0
 
@@ -202,7 +204,7 @@ class SelfEnsemble(Supervised):
                 print(f"reached {bad_epochs} bad epochs, stopping training with best val accuracy of {best_acc}!")
                 break
                 
-        best = torch.load(save_path)
+        best = torch.load(save_path, map_location=self.device)
         #self.student_encoder.load_state_dict(best["student_encoder_weights"])
         #self.student_classifier.load_state_dict(best["student_classifier_weights"])
         self.encoder.load_state_dict(best["encoder_weights"])
@@ -264,13 +266,12 @@ class SelfEnsemble(Supervised):
 
         def step(self):
             one_minus_alpha = 1.0 - self.alpha
-            
-            for student_p, teacher_p in zip(self.student_parameters, self.teacher_parameters):
-                tmp = student_p.clone().detach()
-                tmp.mul_(one_minus_alpha)
-                
-                teacher_p.mul_(self.alpha)
-                teacher_p.add_(tmp)
+
+            with torch.no_grad():
+                for student_p, teacher_p in zip(self.student_parameters, self.teacher_parameters):
+                    tmp = student_p.detach() * one_minus_alpha
+                    teacher_p.mul_(self.alpha)
+                    teacher_p.add_(tmp)
 
     @staticmethod
     def _augmentation_loss(student_output, teacher_output, confidence_thresh=0.96837722, class_balance=0.005, n_classes=3):
