@@ -23,7 +23,7 @@ def main(path_to_images,path_to_labels,output_dir,batch_size,mmap_mode,num_of_ep
     images = np.memmap(path_to_images,
                        dtype=image_dtype,
                        mode='r',
-                       shape=(images_num,*images_num))
+                       shape=(images_num, 1, *image_shape))
 
     labels = np.memmap(path_to_masses,
                        dtype='float32',
@@ -79,7 +79,7 @@ if __name__ == '__main__':
 
     parser = argparse.ArgumentParser(description='Train resnet101 to approximate the mass density of strong lensing images.')
 
-    parser.add_argument('--image_shape', nargs='+', required=True,
+    parser.add_argument('--image_shape', nargs='+', required=True, type=int,
                         help='Shape of a single image from the dataset.')
     parser.add_argument('--image_dtype', required=True, default='uint16',
                         help='Dtype of a signel image from the dataset.')
