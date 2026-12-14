@@ -8,19 +8,22 @@ from torch.nn.functional import cosine_similarity
 class ContrastiveLossCrossEntropy(nn.Module):
     def __init__(self, temperature, device):
         super(ContrastiveLossCrossEntropy, self).__init__()
+        if temperature <= 0:
+            raise ValueError(f"temperature must be positive, got {temperature}.")
         self.temperature = temperature
         self.device = device
 
     def forward(self, embeddings, labels):
         batch_size = embeddings.size(0)
+        device = embeddings.device
         similarity_matrix = torch.matmul(embeddings, embeddings.t()) / self.temperature
-        mask = torch.eye(batch_size, dtype=torch.bool).to(self.device)
+        mask = torch.eye(batch_size, dtype=torch.bool, device=device)
 
         positives = similarity_matrix[~mask].view(batch_size, -1)
         negatives = similarity_matrix[mask].view(batch_size, -1)
 
         logits = torch.cat([positives, negatives], dim=1)
-        labels = torch.arange(batch_size).to(self.device)
+        labels = torch.arange(batch_size, device=device)
 
         loss = nn.CrossEntropyLoss()(logits, labels)
         return loss
@@ -46,21 +49,22 @@ class ContrastiveLossEuclidean(nn.Module):
 class ContrastiveLossEmbedding(nn.Module):
     def __init__(self, temperature, device):
         super(ContrastiveLossEmbedding, self).__init__()
+        if temperature <= 0:
+            raise ValueError(f"temperature must be positive, got {temperature}.")
         self.temperature = temperature
         self.device = device
 
     def forward(self, embeddings):
         batch_size = embeddings.size(0)
+        if batch_size < 2:
+            raise ValueError(f"ContrastiveLossEmbedding requires batch size >= 2, got {batch_size}.")
         similarity_matrix = torch.matmul(embeddings, embeddings.t()) / self.temperature
-        mask = torch.eye(batch_size, dtype=torch.bool).to(self.device)
+        mask = torch.eye(batch_size, dtype=torch.bool, device=embeddings.device)
 
         similarities = similarity_matrix[~mask].view(batch_size, -1)
-
-        logits = similarities / self.temperature
-
-        loss = -torch.log(
-            torch.exp(logits).sum(1)
-            / torch.exp(similarity_matrix / self.temperature).sum(1)
+        loss = -(
+            torch.logsumexp(similarities, dim=1)
+            - torch.logsumexp(similarity_matrix, dim=1)
         ).mean()
         return loss
 
@@ -68,16 +72,22 @@ class ContrastiveLossEmbedding(nn.Module):
 class SimCLR_Loss(nn.Module):
     def __init__(self, batch_size, temperature):
         super(SimCLR_Loss, self).__init__()
+        if batch_size < 1:
+            raise ValueError(f"batch_size must be positive, got {batch_size}.")
+        if temperature <= 0:
+            raise ValueError(f"temperature must be positive, got {temperature}.")
         self.batch_size = batch_size
         self.temperature = temperature
 
-        self.mask = self.mask_correlated_samples(batch_size)
+        self.register_buffer(
+            "mask", self.mask_correlated_samples(batch_size), persistent=False
+        )
         self.criterion = nn.CrossEntropyLoss(reduction="sum")
         self.similarity_f = nn.CosineSimilarity(dim=2)
 
     def mask_correlated_samples(self, batch_size):
         N = 2 * batch_size
-        mask = torch.ones((N, N), dtype=bool)
+        mask = torch.ones((N, N), dtype=torch.bool)
         mask = mask.fill_diagonal_(0)
 
         for i in range(batch_size):
@@ -86,26 +96,36 @@ class SimCLR_Loss(nn.Module):
         return mask
 
     def forward(self, z_i, z_j):
-        N = 2 * self.batch_size
+        if z_i.shape != z_j.shape:
+            raise ValueError(
+                f"Expected z_i and z_j to have matching shape, got {tuple(z_i.shape)} and {tuple(z_j.shape)}."
+            )
+        cur_batch_size = z_i.size(0)
+        if cur_batch_size < 2:
+            raise ValueError(
+                f"SimCLR_Loss requires a batch size of at least 2, got {cur_batch_size}."
+            )
+        N = 2 * cur_batch_size
 
         z = torch.cat((z_i, z_j), dim=0)
 
         sim = self.similarity_f(z.unsqueeze(1), z.unsqueeze(0)) / self.temperature
 
-        sim_i_j = torch.diag(sim, self.batch_size)
-        sim_j_i = torch.diag(sim, -self.batch_size)
+        sim_i_j = torch.diag(sim, cur_batch_size)
+        sim_j_i = torch.diag(sim, -cur_batch_size)
+
+        mask = (
+            self.mask.to(z.device)
+            if cur_batch_size == self.batch_size
+            else self.mask_correlated_samples(cur_batch_size).to(z.device)
+        )
 
         # We have 2N samples, but with Distributed training every GPU gets N examples too, resulting in: 2xNxN
         positive_samples = torch.cat((sim_i_j, sim_j_i), dim=0).reshape(N, 1)
-        negative_samples = sim[self.mask].reshape(N, -1)
+        negative_samples = sim[mask].reshape(N, -1)
 
         # SIMCLR
-        labels = (
-            torch.from_numpy(np.array([0] * N))
-            .reshape(-1)
-            .to(positive_samples.device)
-            .long()
-        )  # .float()
+        labels = torch.zeros(N, dtype=torch.long, device=positive_samples.device)
 
         logits = torch.cat((positive_samples, negative_samples), dim=1)
         loss = self.criterion(logits, labels)
@@ -142,10 +162,18 @@ def contrastive_loss(proj_feat1, proj_feat2, temperature=0.5, neg_pairs="all"):
 
     device = proj_feat1.device
 
+    if temperature <= 0:
+        raise ValueError(f"temperature must be positive, got {temperature}.")
+
     if len(proj_feat1) != len(proj_feat2):
         raise ValueError(
             f"Batch dimension of proj_feat1 ({len(proj_feat1)}) "
             f"and proj_feat2 ({len(proj_feat2)}) should be same"
+        )
+    if proj_feat1.shape != proj_feat2.shape:
+        raise ValueError(
+            f"Expected matching shapes for proj_feat1 {tuple(proj_feat1.shape)} "
+            f"and proj_feat2 {tuple(proj_feat2.shape)}."
         )
 
     batch_size = len(proj_feat1)  # N
@@ -162,9 +190,13 @@ def contrastive_loss(proj_feat1, proj_feat2, temperature=0.5, neg_pairs="all"):
     neg_sample_indicators = torch.ones(2 * batch_size) - torch.eye(2 * batch_size)
 
     if neg_pairs != "all":
+        if batch_size < 2:
+            raise ValueError(
+                f"Subsampling negative pairs requires batch_size >= 2, got {batch_size}."
+            )
         # here, positive pairs are NOT included in the negative pairs
         min_val = 1
-        max_val = torch.sum(neg_sample_indicators[0]).item() - 1
+        max_val = int(torch.sum(neg_sample_indicators[0]).item() - 1)
         if neg_pairs < 0:
             raise ValueError(
                 f"Cannot use a negative amount of negative pairs " f"({neg_pairs})."
@@ -221,13 +253,11 @@ def contrastive_loss(proj_feat1, proj_feat2, temperature=0.5, neg_pairs="all"):
 
 
 def test_simclr_loss():
-    
-    
-    arr_1 = torch.randn((20, 1, 224, 224))
-    arr_3 = torch.randn((19, 1, 224, 224))
-    
-    assert arr_1.shape[0] != 20, "size correct"
-    assert arr_3.shape[0] != 20, f"{arr_3} size not correct"
+    loss_fn = SimCLR_Loss(batch_size=8, temperature=0.5)
+    z_i = torch.randn(4, 16)
+    z_j = torch.randn(4, 16)
+    loss = loss_fn(z_i, z_j)
+    assert torch.isfinite(loss), f"Expected finite SimCLR loss, got {loss}"
 
 
 class NegativeCosineSimilarity(torch.nn.Module):
