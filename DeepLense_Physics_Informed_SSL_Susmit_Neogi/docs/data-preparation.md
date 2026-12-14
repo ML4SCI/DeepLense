@@ -25,7 +25,7 @@ Available options:
 |---|---:|---|
 | `--n` | `1000` | Number of simulation attempts. Failed simulations are skipped, so fewer files may be written. |
 | `--out` | `data` | Output directory. |
-| `--seed` | unset | Seed used to sample lens/source parameters. |
+| `--seed` | unset | Seed for the lens/source parameters and the noise. |
 | `--no-progress` | off | Disable progress display. |
 
 The generator creates this structure:
@@ -50,4 +50,4 @@ python -m experiments.regression.einstein_radius --root data/regression
 
 The regression script uses a seeded random 80/20 train/validation split. The simulator does **not** create separate train and validation directories or class labels. To use its images for classification or pretraining, organize the images into the split and class directories described in the [experiment reference](experiments.md).
 
-The `--seed` option controls the NumPy generator used for parameter sampling, but each image's noise is created with a separate unseeded generator in `simulate_one`. A fixed seed therefore does not guarantee bit-for-bit identical output.
+The `--seed` option seeds both the parameter sampling and a separate noise generator derived from the same seed, so the same seed and the same dependency versions reproduce identical images and labels.

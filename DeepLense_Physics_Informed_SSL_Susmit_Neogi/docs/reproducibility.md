@@ -11,7 +11,7 @@
 | Einstein-radius regression | 300 | 64 | AdamW, learning rate `1e-4`, weight decay `1e-4` | `42` |
 | Arc-feature classification | 30 | 128 | AdamW, learning rate `1e-3`, weight decay `1e-4` | Not set |
 
-These are defaults in the current scripts; command-line options can override many of them. The regression script seeds its PyTorch split and training, but the other entrypoints do not establish a complete deterministic setup. The simulator's seed also does not seed per-image noise; see [Data preparation](data-preparation.md).
+These are defaults in the current scripts; command-line options can override many of them. The regression script seeds its PyTorch split and training, but the other entrypoints do not establish a complete deterministic setup. The simulator's `--seed` fixes both parameters and noise; see [Data preparation](data-preparation.md).
 
 For repeatable evaluations, record the exact commands, dependency versions, data split, checkpoint path, hardware, and random seeds. Run multiple seeds and report variation rather than relying on one run. The metrics in the repository's main README are reported values; running these commands does not automatically reproduce or update those tables.
 
