@@ -14,6 +14,10 @@ class ContrastiveLossCrossEntropy(nn.Module):
         self.device = device
 
     def forward(self, embeddings, labels):
+        if embeddings.ndim != 2:
+            raise ValueError(
+                f"Expected 2D embeddings tensor [batch_size, feature_dim], got shape {tuple(embeddings.shape)}."
+            )
         batch_size = embeddings.size(0)
         device = embeddings.device
         similarity_matrix = torch.matmul(embeddings, embeddings.t()) / self.temperature
@@ -55,6 +59,10 @@ class ContrastiveLossEmbedding(nn.Module):
         self.device = device
 
     def forward(self, embeddings):
+        if embeddings.ndim != 2:
+            raise ValueError(
+                f"Expected 2D embeddings tensor [batch_size, feature_dim], got shape {tuple(embeddings.shape)}."
+            )
         batch_size = embeddings.size(0)
         if batch_size < 2:
             raise ValueError(f"ContrastiveLossEmbedding requires batch size >= 2, got {batch_size}.")
@@ -96,6 +104,10 @@ class SimCLR_Loss(nn.Module):
         return mask
 
     def forward(self, z_i, z_j):
+        if z_i.ndim != 2 or z_j.ndim != 2:
+            raise ValueError(
+                f"Expected 2D feature tensors [batch_size, feature_dim], got shapes {tuple(z_i.shape)} and {tuple(z_j.shape)}."
+            )
         if z_i.shape != z_j.shape:
             raise ValueError(
                 f"Expected z_i and z_j to have matching shape, got {tuple(z_i.shape)} and {tuple(z_j.shape)}."
@@ -165,6 +177,10 @@ def contrastive_loss(proj_feat1, proj_feat2, temperature=0.5, neg_pairs="all"):
     if temperature <= 0:
         raise ValueError(f"temperature must be positive, got {temperature}.")
 
+    if proj_feat1.ndim != 2 or proj_feat2.ndim != 2:
+        raise ValueError(
+            f"Expected 2D projected feature tensors [batch_size, feat_size], got shapes {tuple(proj_feat1.shape)} and {tuple(proj_feat2.shape)}."
+        )
     if len(proj_feat1) != len(proj_feat2):
         raise ValueError(
             f"Batch dimension of proj_feat1 ({len(proj_feat1)}) "
@@ -190,6 +206,8 @@ def contrastive_loss(proj_feat1, proj_feat2, temperature=0.5, neg_pairs="all"):
     neg_sample_indicators = torch.ones(2 * batch_size) - torch.eye(2 * batch_size)
 
     if neg_pairs != "all":
+        if isinstance(neg_pairs, bool) or not isinstance(neg_pairs, (int, float)):
+            raise ValueError(f"neg_pairs must be 'all' or a non-negative number, got {neg_pairs!r}.")
         if batch_size < 2:
             raise ValueError(
                 f"Subsampling negative pairs requires batch_size >= 2, got {batch_size}."
@@ -234,20 +252,18 @@ def contrastive_loss(proj_feat1, proj_feat2, temperature=0.5, neg_pairs="all"):
                 f"have been assigned {num_retain} random negative pair(s)."
             )
 
-    numerator = torch.sum(
-        torch.exp(similarity_mat / temperature) * pos_sample_indicators.to(device),
-        dim=1,
+    scaled_similarity = similarity_mat / temperature
+    pos_mask = pos_sample_indicators.to(device=device) > 0
+    neg_mask = neg_sample_indicators.to(device=device) > 0
+
+    log_numerator = torch.logsumexp(
+        scaled_similarity.masked_fill(~pos_mask, float("-inf")), dim=1
+    )
+    log_denominator = torch.logsumexp(
+        scaled_similarity.masked_fill(~neg_mask, float("-inf")), dim=1
     )
 
-    denominator = torch.sum(
-        torch.exp(similarity_mat / temperature) * neg_sample_indicators.to(device),
-        dim=1,
-    )
-
-    if (denominator < 1e-8).any():  # clamp, just in case
-        denominator = torch.clamp(denominator, 1e-8)
-
-    loss = torch.mean(-torch.log(numerator / denominator))
+    loss = torch.mean(log_denominator - log_numerator)
 
     return loss
 
