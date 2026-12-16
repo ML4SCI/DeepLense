@@ -191,12 +191,37 @@ class TestSersicLaw:
             assert grads[name] is not None, f"no gradient reached {name}"
             assert torch.isfinite(grads[name]).all(), f"non-finite gradient for {name} (n={n}, {dtype})"
 
+    @pytest.mark.parametrize("dtype,rtol", [(torch.float64, 1e-12), (torch.float32, 1e-6), (torch.float16, 1e-3)])
     @pytest.mark.parametrize("n", N_VALUES)
-    def test_origin_value_is_close_to_analytic_centre_value(self, family, n):
-        # exact centre: I(0) = amp * exp(b_n). The regulariser may only move it slightly.
-        intensity, _ = eval_with_grads(patched_sersic(family), n, torch.float64, include_origin=True)
-        expected = 1.3 * torch.exp(torch.tensor(1.999 * n - 0.327, dtype=torch.float64))
-        torch.testing.assert_close(intensity[0, 0], expected, rtol=5e-2, atol=0)
+    def test_origin_value_matches_exact_analytic_centre(self, family, n, dtype, rtol):
+        # exact centre: I(0) = amp * exp(b_n), preserved without radial epsilon distortion
+        intensity, _ = eval_with_grads(
+            patched_sersic(family), n, dtype, include_origin=True, points=[CENTER]
+        )
+        ref_dtype = torch.promote_types(dtype, torch.float32)
+        b_n = 1.999 * torch.tensor(n, dtype=dtype).to(ref_dtype) - 0.327
+        amp_val = torch.tensor(1.3, dtype=dtype).to(ref_dtype)
+        expected = (amp_val * torch.exp(b_n)).to(dtype).to(ref_dtype)
+        torch.testing.assert_close(intensity[0, 0].to(ref_dtype), expected, rtol=rtol, atol=0)
+
+    @pytest.mark.parametrize("dtype,rtol", [(torch.float64, 1e-12), (torch.float32, 1e-6), (torch.float16, 1e-3)])
+    @pytest.mark.parametrize("n", N_VALUES)
+    def test_origin_gradients_exact_and_finite(self, family, n, dtype, rtol):
+        _, grads = eval_with_grads(
+            patched_sersic(family), n, dtype, include_origin=True, points=[CENTER]
+        )
+        for zero_name in ("x", "y", "x_center", "y_center", "R_sersic"):
+            assert torch.isfinite(grads[zero_name]).all()
+            assert (grads[zero_name] == 0).all(), f"expected exact 0.0 grad for {zero_name} at origin"
+
+        ref_dtype = torch.promote_types(dtype, torch.float32)
+        n_f = torch.tensor(n, dtype=dtype).to(ref_dtype)
+        amp_f = torch.tensor(1.3, dtype=dtype).to(ref_dtype)
+        b_n = 1.999 * n_f - 0.327
+        expected_amp_grad = torch.exp(b_n)
+        expected_n_grad = 1.999 * amp_f * expected_amp_grad
+        torch.testing.assert_close(grads["amp"].to(ref_dtype), expected_amp_grad, rtol=rtol, atol=0)
+        torch.testing.assert_close(grads["n_sersic"].to(ref_dtype), expected_n_grad, rtol=rtol, atol=0)
 
     @pytest.mark.parametrize("dtype,rtol", [(torch.float32, 1e-6), (torch.float64, 1e-12)])
     @pytest.mark.parametrize("n", N_VALUES)
@@ -354,6 +379,40 @@ class TestCreateLensing:
         )
         assert_all_finite(outs, "amp=0")
         assert torch.isfinite(grad).all()
+
+    def test_create_lensing_matches_unperturbed_forward_formula(self, family):
+        # Construct an LR peak at pixel (8, 8) -> (x_center_LR, y_center_LR) == (0, 0), and set
+        # alpha_r[8, 8] = theta_r[8, 8] so pixel (8, 8) lands on R == 0 (where I is maximal).
+        # With n=4.0, any center-value distortion shifts min-max normalization on all 255 non-center pixels.
+        size = 16
+        res = 0.05
+        bound = res * size / 2
+        pos = torch.linspace(-bound, bound, size)
+        ty, tx = torch.meshgrid(pos, pos)
+        tr = torch.sqrt(tx**2 + ty**2)
+        ii, jj = torch.meshgrid(torch.arange(size), torch.arange(size), indexing="ij")
+        center_LR = torch.exp(-((ii - 8.0) ** 2 + (jj - 8.0) ** 2) / 4.0).unsqueeze(0).unsqueeze(0).float()
+        center_alpha = torch.zeros(1, 1 if family == "DC" else 2, size, size)
+        center_alpha[0, 0, 8, 8] = tr[8, 8]
+
+        for LR, alpha in [
+            (blob_batch(), deflection(family)),
+            (center_LR, center_alpha),
+        ]:
+            outs, grad = run_create_lensing(family, LR, alpha, sersic_args=(1.0, 4.0, 0.25))
+            assert_all_finite(outs, "create_lensing forward parity")
+            assert torch.isfinite(grad).all()
+
+            ref_prof = make_profiler(family, sersic_args=(1.0, 4.0, 0.25))
+            amp, n_sersic, default_rs = ref_prof.sersic_args
+            ref_prof.sersic_law = lambda x, y, xc, yc, Rs: original_sersic(
+                x, y, xc, yc, default_rs if Rs is None else Rs, amp, n_sersic
+            )
+            with torch.no_grad():
+                ref_outs = ref_prof.create_lensing(LR, alpha, alpha, ref_prof.resolution, ref_prof.resolution, 1)
+
+            for o, r in zip(outs, ref_outs):
+                torch.testing.assert_close(o.detach(), r, rtol=1e-6, atol=1e-6)
 
 
 # create_sersic is unused by the training code. In GAN and fGAN it crashes before reaching the
