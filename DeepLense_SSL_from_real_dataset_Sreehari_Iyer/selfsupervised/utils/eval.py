@@ -35,42 +35,53 @@ def get_dataloader(
 
 def test_(
         model,
-        test_loader, 
+        test_loader,
         criterion,
-    ):    
-    val_preds = []
+        device=None,
+    ):
+    if len(test_loader) == 0:
+        raise ValueError("test_loader cannot be empty.")
+
+    if device is None:
+        first_param = next(model.parameters(), None)
+        if first_param is not None:
+            device = first_param.device
+        else:
+            device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
     val_y = []
     model.eval()
-    val_loss = 0.0
-    correct = 0
-    total = 0
-    test_loss = 0
+    test_loss = 0.0
     output = []
-    for inputs, labels in test_loader:
-        inputs, labels = inputs.cuda(), labels.cuda()
-        outputs = model(inputs)
-        output.extend(outputs.detach().cpu())
-        loss = criterion(outputs, labels)
-        test_loss += loss.item()
-        val_y.extend(labels.tolist())
-    y_true=np.array(val_y).astype(np.float16)
-    y_pred=(np.argmax(output, axis=-1)).astype(np.float16)
+    with torch.no_grad():
+        for inputs, labels in test_loader:
+            inputs, labels = inputs.to(device), labels.to(device)
+            outputs = model(inputs)
+            output.extend(outputs.detach().cpu())
+            loss = criterion(outputs, labels)
+            test_loss += loss.item()
+            val_y.extend(labels.tolist())
+
+    logits = torch.stack(output)
+    probs = torch.softmax(logits.float(), dim=-1)[:, 1].numpy()
+    y_true = np.array(val_y).astype(np.float16)
+    y_pred = np.argmax(logits.numpy(), axis=-1).astype(np.float16)
     cm = confusion_matrix(y_true, y_pred)
     print(f"Evaluation on held out test dataset")
     print(f"Confusion Matrix")
     t = PrettyTable(['', 'predicted lenses', 'predicted nonlenses'])
     t.add_row(['true lenses', cm[0][0], cm[0][1]])
     t.add_row(['true nonlenses', cm[1][0], cm[1][1]])
-    print(t) 
-    
-    loss /= len(test_loader)
-    acc = accuracy_score(y_true, y_pred)*100
-    
+    print(t)
+
+    avg_loss = test_loss / len(test_loader)
+    acc = accuracy_score(y_true, y_pred) * 100
+
     print("Test Metrics")
     t = PrettyTable(header=False)
     t.add_row(['accuracy', f'{acc:.4f}%'])
-    t.add_row(['loss', f'{loss:.4f}'])
-    auc = roc_auc_score(y_true, np.array(output).T[1], average = 'macro')
+    t.add_row(['loss', f'{avg_loss:.4f}'])
+    auc = roc_auc_score(y_true, probs, average='macro')
     t.add_row(['auc score', f'{auc:.4f}'])
     print(t)
     

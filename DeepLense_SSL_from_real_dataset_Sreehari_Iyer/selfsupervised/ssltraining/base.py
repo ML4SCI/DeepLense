@@ -270,7 +270,7 @@ class TrainSSL:
         self.fp16_scaler = None
         if self.use_mixed_precision:
             self.fp16_scaler = torch.cuda.amp.GradScaler()
-            self.state["fp16_scaler"]: self.fp16_scaler
+        self.state["fp16_scaler"] = self.fp16_scaler
 
         if self.restore_ckpt_path is not None:
             self._restore()
@@ -279,18 +279,25 @@ class TrainSSL:
     def _restore(self) -> None:
         assert self.restore_ckpt_path is not None, "Checkpoint path to restore not provided"
         
-        ckpt_dict = torch.load(self.restore_ckpt_path, map_location="cpu")
+        ckpt_dict = torch.load(self.restore_ckpt_path, map_location="cpu", weights_only=False)
 
         for restore_item in self.state:
             if restore_item == "info":
                 continue
-            elif restore_item in ["student", "teacher", "fp16_scaler"]:
-                msg = self.state[restore_item].load_state_dict(ckpt_dict[restore_item].state_dict(), strict=False)
+            saved_item = ckpt_dict.get(restore_item)
+            if self.state[restore_item] is None or saved_item is None:
+                continue
+            elif restore_item in ["student", "teacher"]:
+                msg = self.state[restore_item].load_state_dict(saved_item.state_dict(), strict=False)
+            elif hasattr(self.state[restore_item], "load_state_dict"):
+                state_val = saved_item.state_dict() if hasattr(saved_item, "state_dict") else saved_item
+                msg = self.state[restore_item].load_state_dict(state_val)
             else:
-                msg = self.state[restore_item].load_state_dict(ckpt_dict[restore_item], strict=False)
-            self.logger.info(f"Loaded {restore_item} from checkpoint {self.restore_ckpt_name}\n\t{msg}")
+                self.state[restore_item] = saved_item
+                msg = f"Restored {restore_item}"
+            self.logger.info(f"Loaded {restore_item} from checkpoint {self.restore_ckpt_path}\n\t{msg}")
 
-        self.logger.info(f"Restored checkpoint from {self.restore_ckpt_name}")
+        self.logger.info(f"Restored checkpoint from {self.restore_ckpt_path}")
                 
     def update_history(self, step: Dict)->None:
         for key in self.history:
@@ -362,7 +369,7 @@ class TrainSSL:
             self.optimizer.zero_grad()
 
             if self.teacher is not None:
-                self.update_teacher(cur_step)
+                self.update_teacher(cur_step + idx)
 
         self.history["loss_stepwise"].extend(losses)
         self.history["loss_epochwise"].append(np.mean(losses))
