@@ -10,7 +10,6 @@ from sklearn.metrics import accuracy_score
 from sklearn.metrics import roc_curve, auc
 from sklearn.metrics import roc_auc_score
 from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay
-import albumentations as A
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -41,21 +40,24 @@ class EMA(object):
     Exponential moving average weight optimizer for mean teacher model.
     """
     def __init__(self, student_parameters, teacher_parameters, alpha=0.999):        
-        # get network parameters (weights)
-        self.student_parameters = student_parameters
-        self.teacher_parameters = teacher_parameters
+        if not 0.0 <= alpha <= 1.0:
+            raise ValueError(f"alpha must be in [0, 1], got {alpha}.")
+        # Materialize parameter iterables so step() can be invoked repeatedly.
+        self.student_parameters = list(student_parameters)
+        self.teacher_parameters = list(teacher_parameters)
+        if len(self.student_parameters) != len(self.teacher_parameters):
+            raise ValueError(
+                f"Parameter count mismatch: student has {len(self.student_parameters)}, "
+                f"teacher has {len(self.teacher_parameters)}."
+            )
         self.alpha = alpha
 
     def step(self):
         one_minus_alpha = 1.0 - self.alpha
 
-        for student_p, teacher_p in zip(self.student_parameters, self.teacher_parameters):
-            tmp = student_p.clone().detach()
-            tmp1 = teacher_p.clone()
-            tmp.mul_(one_minus_alpha)
-
-            tmp1.mul_(self.alpha)
-            tmp1.add_(tmp)
+        with torch.no_grad():
+            for student_p, teacher_p in zip(self.student_parameters, self.teacher_parameters):
+                teacher_p.mul_(self.alpha).add_(student_p.detach(), alpha=one_minus_alpha)
 
 def train_one_epoch(s_loader,t_loader , s_encoder , t_encoder ,t_classifier,s_classifier, optimizer1,optimizer2,e,epochs,scheduler1,scheduler2 , device):
     '''Trains the model for a single epoch and returns Loss,Accuracy, AUC for that epoch'''
@@ -137,19 +139,24 @@ def val_one_epoch(loader,t_encoder,t_classifier , device):
         with torch.no_grad():
             output = t_classifier(t_encoder(image))
         loss = nn.BCEWithLogitsLoss()(output,labels.float()) 
-        out = F.sigmoid(output)
+        losses.update(loss.item(), batch_size)
+        out = torch.sigmoid(output)
         outputs = out.cpu().detach().numpy()
         targets = labels.cpu().detach().numpy()
-        try:
-            auc = roc_auc_score(targets, outputs)
-            accuracy = accuracy_score(targets, outputs > 0.5)
-            losses.update(loss.item(), batch_size)
-            scores1.update(auc.item(), batch_size)
-            scores2.update(accuracy.item(), batch_size)
-            loop.set_postfix(loss = loss.item(), auc = auc.item(), acc = accuracy.item() ,stage = 'val')
-            global_step += 1
-        except ValueError:
-            pass
+        accuracy = float(accuracy_score(targets, outputs > 0.5))
+        scores2.update(accuracy, batch_size)
+
+        auc_display = float('nan')
+        if len(np.unique(targets)) > 1:
+            try:
+                auc_val = float(roc_auc_score(targets, outputs))
+                scores1.update(auc_val, batch_size)
+                auc_display = auc_val
+            except ValueError:
+                pass
+
+        loop.set_postfix(loss = loss.item(), auc = auc_display, acc = accuracy ,stage = 'val')
+        global_step += 1
 
     return losses.avg,scores1.avg,scores2.avg
 
@@ -200,8 +207,8 @@ def fit(s_loader,t_loader ,tv_loader, s_encoder , t_encoder , t_classifier,s_cla
 
 def test_func(t_encoder ,  classifier,test_loader , device, e_path, c_path ):
 
-    t_encoder.load_state_dict(torch.load(e_path))
-    classifier.load_state_dict(torch.load(c_path))
+    t_encoder.load_state_dict(torch.load(e_path, map_location=device))
+    classifier.load_state_dict(torch.load(c_path, map_location=device))
     t_encoder.eval()
     classifier.eval()
     bar = tqdm(test_loader)
