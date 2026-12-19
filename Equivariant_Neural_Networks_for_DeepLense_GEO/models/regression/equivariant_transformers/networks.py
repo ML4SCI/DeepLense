@@ -569,7 +569,7 @@ class DirectPosePredictor(nn.Module):
         phi = self.nonlin(self.bn2(out))
         
         k = self.kernel_size
-        out = F.adaptive_max_pool2d(out, k).view(out.shape[0], self.nf*k*k)
+        out = F.adaptive_max_pool2d(phi, k).view(phi.shape[0], self.nf*k*k)
         out = self.f_output(self.fc(out))
         if self.num_outputs == 1:
             return out[:, 0], None  # no heatmap
