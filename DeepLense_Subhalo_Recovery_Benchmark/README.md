@@ -41,27 +41,27 @@ pip install -r requirements.txt
 python run_benchmark.py --quick                  # about 1-2 minutes on a CPU
 python run_benchmark.py                          # default grid, see below
 python run_benchmark.py --methods native_lr bicubic --masses 1e8 1e9 --fpr 0.01
-pytest                                           # 22 tests
+pytest                                           # 30 tests
 ```
 
-Outputs go to `results/`: `sensitivity.npz` (all maps and intervals), `sensitivity.json` (configuration and summary), and figures `sensitivity_maps_{chi2,matched}.png` and `sensitivity_vs_mass_{chi2,matched}.png`.
+Outputs go to `results/`: `sensitivity.npz` (all maps and intervals, including the held-out FPR of every cell), `sensitivity.json` (configuration, held-out FPR summary and detection summary), and figures `sensitivity_maps_{chi2,matched}.png` and `sensitivity_vs_mass_{chi2,matched}.png`.
 
 Default run: masses 10⁷, 10⁸, 10⁹ and 10¹⁰ M☉, an 11×11 position grid over ±2″, and FPR = 0.05. Each method uses 300 / 400 / 400 smooth realisations (fit / calibrate / test), and each cell uses 50 template and 100 test realisations.
 
 ## Results (default run)
 
-Mean detection probability over the 121 positions, at FPR = 0.05 (27 minutes on a laptop CPU; full numbers in [`figures/sensitivity.json`](figures/sensitivity.json)):
+Mean detection probability over the 121 positions, at FPR = 0.05 (45 minutes on CPU; full numbers in [`figures/sensitivity.json`](figures/sensitivity.json)). The last two columns are the held-out FPR on smooth images, averaged over and maximised over the 484 mass × position cells:
 
-| Method | Statistic | 10⁷ M☉ | 10⁸ M☉ | 10⁹ M☉ | 10¹⁰ M☉ | Held-out FPR |
-|---|---|---|---|---|---|---|
-| `native_lr` | matched | 0.05 | 0.10 | **1.00** | 1.00 | 0.050 |
-| `bicubic` | matched | 0.05 | 0.12 | **1.00** | 1.00 | 0.050 |
-| `fgan` | matched | 0.05 | 0.05 | **0.18** | 0.94 | 0.046 |
-| `hr_truth` | matched | 0.05 | 0.07 | 0.97 | 1.00 | 0.049 |
-| `native_lr` | chi2 | 0.06 | 0.07 | 0.69 | 1.00 | 0.048 |
-| `bicubic` | chi2 | 0.07 | 0.07 | 0.77 | 1.00 | 0.063 |
-| `fgan` | chi2 | 0.06 | 0.06 | 0.12 | 0.97 | 0.053 |
-| `hr_truth` | chi2 | 0.03 | 0.03 | 0.39 | 1.00 | 0.023 |
+| Method | Statistic | 10⁷ M☉ | 10⁸ M☉ | 10⁹ M☉ | 10¹⁰ M☉ | Mean test FPR | Max test FPR |
+|---|---|---|---|---|---|---|---|
+| `native_lr` | matched | 0.05 | 0.10 | **1.00** | 1.00 | 0.050 | 0.090 |
+| `bicubic` | matched | 0.05 | 0.12 | **1.00** | 1.00 | 0.050 | 0.115 |
+| `fgan` | matched | 0.05 | 0.05 | **0.18** | 0.94 | 0.046 | 0.083 |
+| `hr_truth` | matched | 0.05 | 0.07 | 0.97 | 1.00 | 0.049 | 0.110 |
+| `native_lr` | chi2 | 0.06 | 0.07 | 0.69 | 1.00 | 0.048 | same in every cell |
+| `bicubic` | chi2 | 0.07 | 0.07 | 0.77 | 1.00 | 0.063 | same in every cell |
+| `fgan` | chi2 | 0.06 | 0.06 | 0.12 | 0.97 | 0.053 | same in every cell |
+| `hr_truth` | chi2 | 0.03 | 0.03 | 0.39 | 1.00 | 0.023 | same in every cell |
 
 ![Sensitivity maps, matched statistic](figures/sensitivity_maps_matched.png)
 
@@ -73,7 +73,11 @@ What this run shows:
 - **Bicubic neither helps nor hurts.** It is a fixed linear map of the low-resolution image, so it cannot add information. Its slightly higher rates at 10⁸ M☉ come from the detector's diagonal noise model fitting smoothed images a little better.
 - **The `hr_truth` "ceiling" is not higher than the low-resolution image in this setup.** Like the existing DeepLense HR data, it uses the same Euclid PSF (FWHM 0.16″) with half-size pixels, so it adds read noise per pixel without resolving anything new. A real ceiling needs a sharper PSF. The blind `chi2` statistic also loses power on it because it averages over four times as many noisy pixels; the matched statistic doesn't have that problem.
 - **10⁷ M☉ is undetectable for every method**, and 10⁸ M☉ is only marginally detectable, close to the arcs. The transition happens between 10⁸ and 10⁹ M☉ for this lens and depth.
-- **The false-positive rate holds.** On 400 held-out smooth images (binomial σ ≈ 0.011) it is 0.046–0.063 everywhere except `hr_truth`/`chi2`, which at 0.023 errs on the conservative side. The matched values are averaged over cells.
+- **The false-positive rate holds.** It is measured on 400 held-out smooth images (binomial σ ≈ 0.011).
+  - `chi2` uses one threshold and one set of held-out scores for every cell, so its FPR is a single number per method: 0.048–0.063, except `hr_truth` at 0.023, which errs on the conservative side.
+  - `matched` builds a new template and threshold in every cell, so its FPR varies from cell to cell. The table gives the mean (0.046–0.050) and the maximum (0.083–0.115), and [`figures/sensitivity.json`](figures/sensitivity.json) adds the 50th/90th/99th percentiles. Every run also writes the full per-cell FPR maps to `results/sensitivity.npz` (as `<method>__<statistic>__test_fpr`), for anyone who wants to apply their own threshold.
+  - This spread is what an exactly calibrated test gives. Each cell's threshold is set on 400 calibration images and checked on 400 test images, so its FPR scatters with σ ≈ 0.015 (observed: 0.010–0.015).
+  - To check the maxima, the 800 calibration and test images were pooled and re-split at random 2000 times. Every cell shared each split, as in the benchmark. The largest cell was typically 0.09–0.10, and at most 0.11–0.12 in 95% of re-splits. The observed maxima are within that range.
 
 ## Limitations and next steps
 

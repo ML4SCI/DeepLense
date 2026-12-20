@@ -38,7 +38,65 @@
     "hr_truth"
   ],
   "main_theta_E_arcsec": 1.2814905673923558,
-  "runtime_s": 1623.3017528057098,
+  "runtime_s": 2681.004754304886,
+  "held_out_fpr": {
+    "native_lr": {
+      "chi2": {
+        "mean": 0.047499999999999994,
+        "note": "Threshold shared by all cells, so the held-out FPR is the same in every cell."
+      },
+      "matched": {
+        "mean": 0.05012396694214876,
+        "max": 0.09,
+        "p50": 0.05,
+        "p90": 0.0725,
+        "p99": 0.0875,
+        "n_cells": 484
+      }
+    },
+    "bicubic": {
+      "chi2": {
+        "mean": 0.0625,
+        "note": "Threshold shared by all cells, so the held-out FPR is the same in every cell."
+      },
+      "matched": {
+        "mean": 0.049958677685950414,
+        "max": 0.115,
+        "p50": 0.0475,
+        "p90": 0.06924999999999998,
+        "p99": 0.0875,
+        "n_cells": 484
+      }
+    },
+    "fgan": {
+      "chi2": {
+        "mean": 0.0525,
+        "note": "Threshold shared by all cells, so the held-out FPR is the same in every cell."
+      },
+      "matched": {
+        "mean": 0.046224173553719015,
+        "max": 0.0825,
+        "p50": 0.045,
+        "p90": 0.06,
+        "p99": 0.07042500000000004,
+        "n_cells": 484
+      }
+    },
+    "hr_truth": {
+      "chi2": {
+        "mean": 0.022500000000000003,
+        "note": "Threshold shared by all cells, so the held-out FPR is the same in every cell."
+      },
+      "matched": {
+        "mean": 0.04917871900826447,
+        "max": 0.11,
+        "p50": 0.0475,
+        "p90": 0.06924999999999998,
+        "p99": 0.08835000000000008,
+        "n_cells": 484
+      }
+    }
+  },
   "summary": [
     {
       "method": "native_lr",
@@ -46,7 +104,7 @@
       "mass": 10000000.0,
       "mean_detection_rate": 0.06239669421487603,
       "max_detection_rate": 0.13,
-      "held_out_fpr": 0.047499999999999994
+      "mean_held_out_fpr": 0.047499999999999994
     },
     {
       "method": "native_lr",
@@ -54,7 +112,7 @@
       "mass": 100000000.0,
       "mean_detection_rate": 0.06685950413223142,
       "max_detection_rate": 0.13,
-      "held_out_fpr": 0.047499999999999994
+      "mean_held_out_fpr": 0.047499999999999994
     },
     {
       "method": "native_lr",
@@ -62,7 +120,7 @@
       "mass": 1000000000.0,
       "mean_detection_rate": 0.687603305785124,
       "max_detection_rate": 1.0,
-      "held_out_fpr": 0.047499999999999994
+      "mean_held_out_fpr": 0.047499999999999994
     },
     {
       "method": "native_lr",
@@ -70,7 +128,7 @@
       "mass": 10000000000.0,
       "mean_detection_rate": 1.0,
       "max_detection_rate": 1.0,
-      "held_out_fpr": 0.047499999999999994
+      "mean_held_out_fpr": 0.047499999999999994
     },
     {
       "method": "native_lr",
@@ -78,7 +136,7 @@
       "mass": 10000000.0,
       "mean_detection_rate": 0.04917355371900827,
       "max_detection_rate": 0.15,
-      "held_out_fpr": 0.05012396694214876
+      "mean_held_out_fpr": 0.05012396694214876
     },
     {
       "method": "native_lr",
@@ -86,7 +144,7 @@
       "mass": 100000000.0,
       "mean_detection_rate": 0.1006611570247934,
       "max_detection_rate": 0.38,
-      "held_out_fpr": 0.05012396694214876
+      "mean_held_out_fpr": 0.05012396694214876
     },
     {
       "method": "native_lr",
@@ -94,7 +152,7 @@
       "mass": 1000000000.0,
       "mean_detection_rate": 0.9974380165289256,
       "max_detection_rate": 1.0,
-      "held_out_fpr": 0.05012396694214876
+      "mean_held_out_fpr": 0.05012396694214876
     },
     {
       "method": "native_lr",
@@ -102,7 +160,7 @@
       "mass": 10000000000.0,
       "mean_detection_rate": 1.0,
       "max_detection_rate": 1.0,
-      "held_out_fpr": 0.05012396694214876
+      "mean_held_out_fpr": 0.05012396694214876
     },
     {
       "method": "bicubic",
@@ -110,7 +168,7 @@
       "mass": 10000000.0,
       "mean_detection_rate": 0.06512396694214877,
       "max_detection_rate": 0.14,
-      "held_out_fpr": 0.0625
+      "mean_held_out_fpr": 0.0625
     },
     {
       "method": "bicubic",
@@ -118,7 +176,7 @@
       "mass": 100000000.0,
       "mean_detection_rate": 0.07082644628099173,
       "max_detection_rate": 0.14,
-      "held_out_fpr": 0.0625
+      "mean_held_out_fpr": 0.0625
     },
     {
       "method": "bicubic",
@@ -126,7 +184,7 @@
       "mass": 1000000000.0,
       "mean_detection_rate": 0.7706611570247934,
       "max_detection_rate": 1.0,
-      "held_out_fpr": 0.0625
+      "mean_held_out_fpr": 0.0625
     },
     {
       "method": "bicubic",
@@ -134,7 +192,7 @@
       "mass": 10000000000.0,
       "mean_detection_rate": 1.0,
       "max_detection_rate": 1.0,
-      "held_out_fpr": 0.0625
+      "mean_held_out_fpr": 0.0625
     },
     {
       "method": "bicubic",
@@ -142,7 +200,7 @@
       "mass": 10000000.0,
       "mean_detection_rate": 0.05173553719008265,
       "max_detection_rate": 0.15,
-      "held_out_fpr": 0.049958677685950414
+      "mean_held_out_fpr": 0.049958677685950414
     },
     {
       "method": "bicubic",
@@ -150,7 +208,7 @@
       "mass": 100000000.0,
       "mean_detection_rate": 0.1206611570247934,
       "max_detection_rate": 0.44,
-      "held_out_fpr": 0.049958677685950414
+      "mean_held_out_fpr": 0.049958677685950414
     },
     {
       "method": "bicubic",
@@ -158,7 +216,7 @@
       "mass": 1000000000.0,
       "mean_detection_rate": 0.9993388429752066,
       "max_detection_rate": 1.0,
-      "held_out_fpr": 0.049958677685950414
+      "mean_held_out_fpr": 0.049958677685950414
     },
     {
       "method": "bicubic",
@@ -166,7 +224,7 @@
       "mass": 10000000000.0,
       "mean_detection_rate": 1.0,
       "max_detection_rate": 1.0,
-      "held_out_fpr": 0.049958677685950414
+      "mean_held_out_fpr": 0.049958677685950414
     },
     {
       "method": "fgan",
@@ -174,7 +232,7 @@
       "mass": 10000000.0,
       "mean_detection_rate": 0.05611570247933885,
       "max_detection_rate": 0.12,
-      "held_out_fpr": 0.0525
+      "mean_held_out_fpr": 0.0525
     },
     {
       "method": "fgan",
@@ -182,7 +240,7 @@
       "mass": 100000000.0,
       "mean_detection_rate": 0.055619834710743804,
       "max_detection_rate": 0.12,
-      "held_out_fpr": 0.0525
+      "mean_held_out_fpr": 0.0525
     },
     {
       "method": "fgan",
@@ -190,7 +248,7 @@
       "mass": 1000000000.0,
       "mean_detection_rate": 0.11991735537190083,
       "max_detection_rate": 1.0,
-      "held_out_fpr": 0.0525
+      "mean_held_out_fpr": 0.0525
     },
     {
       "method": "fgan",
@@ -198,7 +256,7 @@
       "mass": 10000000000.0,
       "mean_detection_rate": 0.9714876033057851,
       "max_detection_rate": 1.0,
-      "held_out_fpr": 0.0525
+      "mean_held_out_fpr": 0.0525
     },
     {
       "method": "fgan",
@@ -206,7 +264,7 @@
       "mass": 10000000.0,
       "mean_detection_rate": 0.048512396694214886,
       "max_detection_rate": 0.14,
-      "held_out_fpr": 0.046224173553719015
+      "mean_held_out_fpr": 0.046224173553719015
     },
     {
       "method": "fgan",
@@ -214,7 +272,7 @@
       "mass": 100000000.0,
       "mean_detection_rate": 0.05289256198347108,
       "max_detection_rate": 0.14,
-      "held_out_fpr": 0.046224173553719015
+      "mean_held_out_fpr": 0.046224173553719015
     },
     {
       "method": "fgan",
@@ -222,7 +280,7 @@
       "mass": 1000000000.0,
       "mean_detection_rate": 0.17917355371900826,
       "max_detection_rate": 1.0,
-      "held_out_fpr": 0.046224173553719015
+      "mean_held_out_fpr": 0.046224173553719015
     },
     {
       "method": "fgan",
@@ -230,7 +288,7 @@
       "mass": 10000000000.0,
       "mean_detection_rate": 0.9395041322314049,
       "max_detection_rate": 1.0,
-      "held_out_fpr": 0.046224173553719015
+      "mean_held_out_fpr": 0.046224173553719015
     },
     {
       "method": "hr_truth",
@@ -238,7 +296,7 @@
       "mass": 10000000.0,
       "mean_detection_rate": 0.03190082644628099,
       "max_detection_rate": 0.08,
-      "held_out_fpr": 0.022500000000000003
+      "mean_held_out_fpr": 0.022500000000000003
     },
     {
       "method": "hr_truth",
@@ -246,7 +304,7 @@
       "mass": 100000000.0,
       "mean_detection_rate": 0.034462809917355376,
       "max_detection_rate": 0.09,
-      "held_out_fpr": 0.022500000000000003
+      "mean_held_out_fpr": 0.022500000000000003
     },
     {
       "method": "hr_truth",
@@ -254,7 +312,7 @@
       "mass": 1000000000.0,
       "mean_detection_rate": 0.39008264462809916,
       "max_detection_rate": 1.0,
-      "held_out_fpr": 0.022500000000000003
+      "mean_held_out_fpr": 0.022500000000000003
     },
     {
       "method": "hr_truth",
@@ -262,7 +320,7 @@
       "mass": 10000000000.0,
       "mean_detection_rate": 1.0,
       "max_detection_rate": 1.0,
-      "held_out_fpr": 0.022500000000000003
+      "mean_held_out_fpr": 0.022500000000000003
     },
     {
       "method": "hr_truth",
@@ -270,7 +328,7 @@
       "mass": 10000000.0,
       "mean_detection_rate": 0.050247933884297526,
       "max_detection_rate": 0.13,
-      "held_out_fpr": 0.04917871900826447
+      "mean_held_out_fpr": 0.04917871900826447
     },
     {
       "method": "hr_truth",
@@ -278,7 +336,7 @@
       "mass": 100000000.0,
       "mean_detection_rate": 0.06487603305785124,
       "max_detection_rate": 0.21,
-      "held_out_fpr": 0.04917871900826447
+      "mean_held_out_fpr": 0.04917871900826447
     },
     {
       "method": "hr_truth",
@@ -286,7 +344,7 @@
       "mass": 1000000000.0,
       "mean_detection_rate": 0.974297520661157,
       "max_detection_rate": 1.0,
-      "held_out_fpr": 0.04917871900826447
+      "mean_held_out_fpr": 0.04917871900826447
     },
     {
       "method": "hr_truth",
@@ -294,7 +352,7 @@
       "mass": 10000000000.0,
       "mean_detection_rate": 1.0,
       "max_detection_rate": 1.0,
-      "held_out_fpr": 0.04917871900826447
+      "mean_held_out_fpr": 0.04917871900826447
     }
   ]
 }

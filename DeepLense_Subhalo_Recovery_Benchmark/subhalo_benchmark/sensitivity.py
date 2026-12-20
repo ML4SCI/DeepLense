@@ -66,6 +66,10 @@ def run_benchmark(methods, config=None, simulator=None, progress=True):
     :return: ``SensitivityResult``
     """
     config = config or BenchmarkConfig()
+    if config.n_null_test < 1:
+        raise ValueError("n_null_test must be at least 1 to measure the held-out false-positive rate.")
+    if len(config.masses) == 0 or config.grid_points < 1:
+        raise ValueError("The mass/position grid is empty: give at least one mass and grid_points >= 1.")
     sim = simulator or PairedLensSimulator(config.lens)
     axis = config.positions()
     shape = (len(config.masses), len(axis), len(axis))
@@ -88,7 +92,7 @@ def run_benchmark(methods, config=None, simulator=None, progress=True):
     rates = {m.name: {s: np.full(shape, np.nan) for s in STATISTICS} for m in methods}
     lower = {m.name: {s: np.full(shape, np.nan) for s in STATISTICS} for m in methods}
     upper = {m.name: {s: np.full(shape, np.nan) for s in STATISTICS} for m in methods}
-    test_fpr = {m.name: {s: [] for s in STATISTICS} for m in methods}
+    fpr_maps = {m.name: {s: np.full(shape, np.nan) for s in STATISTICS} for m in methods}
 
     n_cells = int(np.prod(shape))
     n_signal = config.n_signal_template + config.n_signal_test
@@ -106,9 +110,13 @@ def run_benchmark(methods, config=None, simulator=None, progress=True):
                 rates[method.name][statistic][k, iy, ix] = result.detection_rate
                 lower[method.name][statistic][k, iy, ix] = result.detection_ci[0]
                 upper[method.name][statistic][k, iy, ix] = result.detection_ci[1]
-                test_fpr[method.name][statistic].append(result.test_fpr)
+                fpr_maps[method.name][statistic][k, iy, ix] = result.test_fpr
         if progress and (cell + 1) % max(1, n_cells // 20) == 0:
             print(f"  {cell + 1}/{n_cells} grid cells ({time.time() - start:.0f}s)", flush=True)
+
+    # Every cell is filled above, and each value is a fraction of n_null_test >= 1
+    # images, so a NaN here would mean a bug, not a property of the data.
+    assert not any(np.isnan(m).any() for d in fpr_maps.values() for m in d.values())
 
     return SensitivityResult(
         config=config,
@@ -118,7 +126,8 @@ def run_benchmark(methods, config=None, simulator=None, progress=True):
         detection_rate=rates,
         ci_lower=lower,
         ci_upper=upper,
-        test_fpr={m: {s: float(np.mean(v)) for s, v in d.items()} for m, d in test_fpr.items()},
+        test_fpr={m: {s: float(np.mean(v)) for s, v in d.items()} for m, d in fpr_maps.items()},
+        test_fpr_map=fpr_maps,
         runtime_s=time.time() - start,
     )
 
@@ -132,8 +141,36 @@ class SensitivityResult:
     detection_rate: dict
     ci_lower: dict
     ci_upper: dict
+    # Held-out false-positive rate, averaged over grid cells.
     test_fpr: dict
+    # Held-out false-positive rate per grid cell, shape (mass, y, x) like detection_rate.
+    test_fpr_map: dict
     runtime_s: float
+
+    def fpr_summary(self, name, statistic):
+        """
+        Held-out false-positive rate across grid cells, for the JSON report.
+
+        ``matched`` builds a new template and threshold in every cell, so its FPR
+        differs between cells and a mean alone could hide cells above the target.
+        ``chi2`` uses one threshold and one set of held-out scores for all cells,
+        so its FPR is the same everywhere and one value describes it.
+        """
+        fpr_map = self.test_fpr_map[name][statistic]
+        if statistic == "chi2":
+            return {
+                "mean": float(np.mean(fpr_map)),
+                "note": "Threshold shared by all cells, so the held-out FPR is the same in every cell.",
+            }
+        p50, p90, p99 = np.percentile(fpr_map, [50, 90, 99])
+        return {
+            "mean": float(np.mean(fpr_map)),
+            "max": float(np.max(fpr_map)),
+            "p50": float(p50),
+            "p90": float(p90),
+            "p99": float(p99),
+            "n_cells": int(fpr_map.size),
+        }
 
     def summary(self):
         """Mean detection probability per method, statistic and mass."""
@@ -147,7 +184,7 @@ class SensitivityResult:
                         "mass": mass,
                         "mean_detection_rate": float(np.mean(self.detection_rate[name][statistic][k])),
                         "max_detection_rate": float(np.max(self.detection_rate[name][statistic][k])),
-                        "held_out_fpr": self.test_fpr[name][statistic],
+                        "mean_held_out_fpr": self.test_fpr[name][statistic],
                     })
         return rows
 
@@ -158,13 +195,18 @@ class SensitivityResult:
                 arrays[f"{name}__{statistic}__rate"] = self.detection_rate[name][statistic]
                 arrays[f"{name}__{statistic}__ci_lower"] = self.ci_lower[name][statistic]
                 arrays[f"{name}__{statistic}__ci_upper"] = self.ci_upper[name][statistic]
+                arrays[f"{name}__{statistic}__test_fpr"] = self.test_fpr_map[name][statistic]
         np.savez_compressed(path_prefix + ".npz", **arrays)
         meta = {
             "config": self.config.to_dict(),
             "methods": self.method_names,
             "main_theta_E_arcsec": self.main_theta_E,
             "runtime_s": self.runtime_s,
+            "held_out_fpr": {
+                name: {statistic: self.fpr_summary(name, statistic) for statistic in STATISTICS}
+                for name in self.method_names
+            },
             "summary": self.summary(),
         }
         with open(path_prefix + ".json", "w") as f:
-            json.dump(meta, f, indent=2)
+            json.dump(meta, f, indent=2, allow_nan=False)
