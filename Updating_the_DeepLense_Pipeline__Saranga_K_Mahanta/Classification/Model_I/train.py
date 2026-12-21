@@ -41,6 +41,9 @@ def train_epoch(model, dataloader, criterion, optimizer):
         train_loss.append(loss.detach().cpu().numpy())
         train_accuracy.append(accuracy.detach().cpu().numpy())
 
+    if len(train_loss) == 0:
+        raise ValueError("train_loader must contain at least one batch.")
+
     return model, np.mean(train_loss), np.mean(train_accuracy)
 
 def val_epoch(model, dataloader,criterion):
@@ -67,13 +70,23 @@ def val_epoch(model, dataloader,criterion):
             val_loss.append(loss.detach().cpu().numpy())
             val_accuracy.append(accuracy.detach().cpu().numpy())
             
+    if len(val_loss) == 0:
+        raise ValueError("val_loader must contain at least one batch.")
+
     return np.mean(val_loss), np.mean(val_accuracy)
 
-def fit_model(model, criterion, optimizer):
+def fit_model(model, criterion, optimizer, train_loader=None, val_loader=None):
+    if train_loader is None:
+        train_loader = globals().get("train_loader")
+    if val_loader is None:
+        val_loader = globals().get("val_loader")
+    if train_loader is None or val_loader is None or len(train_loader) == 0 or len(val_loader) == 0:
+        raise ValueError("Non-empty train_loader and val_loader are required.")
+
     loss_dict = {'train_loss':[],'val_loss':[]}
     acc_dict = {'train_accuracy':[],'val_accuracy':[]}
     
-    scheduler = CosineAnnealingWarmRestarts(optimizer,T_0 = 15, T_mult = 1,eta_min = 1e-6, verbose=True)
+    scheduler = CosineAnnealingWarmRestarts(optimizer,T_0 = 15, T_mult = 1,eta_min = 1e-6)
     
     for epoch in range(EPOCHS):
         print(f"Epoch {epoch+1}/{EPOCHS}:")
