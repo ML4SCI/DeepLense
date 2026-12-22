@@ -8,6 +8,13 @@ import torchvision.transforms.functional as F
 from typing import Tuple, Union, List
 import time
 
+try:
+    from .Physics import Physics
+    from .TransformerLSABlock import TransformerLSABlock
+except ImportError:
+    from Physics import Physics
+    from TransformerLSABlock import TransformerLSABlock
+
 class PhysicsInformedEncoder(nn.Module):
     def __init__(self, image_size, patch_size, embedding_dim, num_patches, num_heads,
                  hidden_dim, transformer_block_activation_function, num_transformer_block,
@@ -51,8 +58,8 @@ class PhysicsInformedEncoder(nn.Module):
         self.total_features = (self.num_patches + 1) * self.embedding_dim
         self.transformer.append(nn.Linear(self.total_features, self.image_size*self.image_size))
         self.physics = Physics(mag=1)
-        self.imones = torch.ones((self.image_size,self.image_size)).to(self.device)
-        self.imones_1d = torch.ones((self.image_size*self.image_size)).to(self.device)
+        self.register_buffer("imones", torch.ones((self.image_size, self.image_size)).to(self.device))
+        self.register_buffer("imones_1d", torch.ones((self.image_size * self.image_size)).to(self.device))
         # Create a grid for image coordinates
         self.profile_size = self.image_size
         self.half_profile_size = self.profile_size // 2
@@ -127,9 +134,10 @@ class PhysicsInformedEncoder(nn.Module):
 
     def forward(self, input_images, patches,distortion):
         # Move tensors to the appropriate device
-        input_images = input_images.to(self.device)
-        distortion = distortion.to(self.device)
-        patches = patches.to(self.device)
+        target_device = self.imones_1d.device
+        input_images = input_images.to(target_device)
+        distortion = distortion.to(target_device)
+        patches = patches.to(target_device)
 
         batch_size = input_images.shape[0]
 
@@ -139,8 +147,8 @@ class PhysicsInformedEncoder(nn.Module):
             k_sigmoid = layer(k_sigmoid)
 
         # Extract output components from k_sigmoid
-        k_sigmoid = k_sigmoid.view(batch_size,64,64)
-        distortion = distortion.view(batch_size,64,64)
+        k_sigmoid = k_sigmoid.view(batch_size, self.image_size, self.image_size)
+        distortion = distortion.view(batch_size, self.image_size, self.image_size)
         einstein_angle = k_sigmoid*distortion
 
         # Reshape input images
