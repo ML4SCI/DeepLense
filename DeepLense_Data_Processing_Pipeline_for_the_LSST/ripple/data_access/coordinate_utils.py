@@ -57,36 +57,27 @@ class CoordinateConverter:
                                    radius: float) -> List[Tuple[int, str]]:
         """Find all tract/patch combinations within radius."""
         try:
-            # Create SpherePoint from RA/Dec
-            center_coord = SpherePoint(ra * degrees, dec * degrees)
-            
-            # Find all tracts that overlap with the circular region
-            # This is a simplified implementation - in practice, you might want
-            # to use more sophisticated geometric algorithms
-            
-            tract_patches = []
-            
+            if radius < 0:
+                raise ValueError(f"radius must be non-negative, got {radius}")
+
             # Get the central tract/patch
+            tract_patches = []
             central_tract, central_patch = self.radec_to_tract_patch(ra, dec)
             tract_patches.append((central_tract, central_patch))
             
-            # For small radii, we might only need adjacent patches
-            # For larger radii, we need to check multiple tracts
-            radius_degrees = radius
-            
-            # Sample points around the circle and find their tracts/patches
-            n_samples = 8  # Sample 8 points around the circle
+            # Sample 8 evenly spaced points around the circle using spherical RA projection
+            n_samples = 8
+            cos_dec = max(math.cos(math.radians(dec)), 1e-6)
             for i in range(n_samples):
-                angle = 2 * 3.14159 * i / n_samples
-                # Approximate offset in degrees (simplified)
-                offset_ra = radius_degrees * 0.7071 * (1 if i % 2 == 0 else -1)
-                offset_dec = radius_degrees * 0.7071 * (1 if i < 4 else -1)
+                angle = 2.0 * math.pi * i / n_samples
+                offset_ra = (radius * math.cos(angle)) / cos_dec
+                offset_dec = radius * math.sin(angle)
                 
-                sample_ra = ra + offset_ra
+                sample_ra = (ra + offset_ra) % 360.0
                 sample_dec = dec + offset_dec
                 
-                # Ensure coordinates are within valid ranges
-                if -90 <= sample_dec <= 90:
+                # Ensure declination is within valid range
+                if -90.0 <= sample_dec <= 90.0:
                     try:
                         tract, patch = self.radec_to_tract_patch(sample_ra, sample_dec)
                         if (tract, patch) not in tract_patches:
@@ -165,6 +156,9 @@ class CoordinateConverter:
     def calculate_bbox_from_radec(self, ra: float, dec: float, size: int, wcs) -> Box2I:
         """Calculate pixel bounding box from RA/Dec center and size."""
         try:
+            if size <= 0:
+                raise ValueError(f"Cutout size must be positive, got {size}")
+
             # Convert center coordinates to pixels
             center_x, center_y = self.sky_to_pixel(ra, dec, wcs)
             
