@@ -58,6 +58,49 @@ class CutoutRequest:
     context: Dict[str, Any] = field(default_factory=dict)
 
 
+def build_cutout_cache_key(request: CutoutRequest) -> str:
+    """Build a canonical cache key shared by optimizer and prefetcher."""
+    return (
+        f"opt_cutout_{request.ra:.6f}_{request.dec:.6f}_{request.size}_"
+        f"{'_'.join(request.filters)}_{request.compression.value}"
+    )
+
+
+class _NumPyPlane:
+    """Lightweight 2D array plane mirroring LSST Image/Mask/Variance `.array`."""
+
+    def __init__(self, array: np.ndarray):
+        self.array = array
+
+
+class _NumPyMaskedImage:
+    """Lightweight MaskedImage container for reconstructed NumPy cutouts."""
+
+    def __init__(self, image: np.ndarray, mask: np.ndarray, variance: np.ndarray):
+        self._image = _NumPyPlane(image)
+        self._mask = _NumPyPlane(mask)
+        self._variance = _NumPyPlane(variance)
+
+    def getImage(self) -> _NumPyPlane:
+        return self._image
+
+    def getMask(self) -> _NumPyPlane:
+        return self._mask
+
+    def getVariance(self) -> _NumPyPlane:
+        return self._variance
+
+
+class _NumPyExposure:
+    """Exposure-compatible container returned by NumPy cutout decompression."""
+
+    def __init__(self, image: np.ndarray, mask: np.ndarray, variance: np.ndarray):
+        self._masked_image = _NumPyMaskedImage(image, mask, variance)
+
+    def getMaskedImage(self) -> _NumPyMaskedImage:
+        return self._masked_image
+
+
 @dataclass
 class CutoutMetrics:
     """Metrics for cutout performance analysis."""
@@ -203,20 +246,19 @@ class CutoutCompressor:
         try:
             start_time = time.time()
             
-            # Serialize the cutout
-            serialized = pickle.dumps(cutout, protocol=pickle.HIGHEST_PROTOCOL)
-            original_size = len(serialized)
-            
-            # Apply compression
-            if method == CompressionMethod.ZLIB:
-                compressed = zlib.compress(serialized, level=6)
-            elif method == CompressionMethod.LZMA:
-                import lzma
-                compressed = lzma.compress(serialized, preset=6)
-            elif method == CompressionMethod.NUMPY:
-                compressed = self._compress_numpy(cutout)
-            else:  # NONE
-                compressed = serialized
+            # Apply compression (NUMPY extracts array planes without pickling Exposure)
+            if method == CompressionMethod.NUMPY:
+                compressed, original_size = self._compress_numpy_with_size(cutout)
+            else:
+                serialized = pickle.dumps(cutout, protocol=pickle.HIGHEST_PROTOCOL)
+                original_size = len(serialized)
+                if method == CompressionMethod.ZLIB:
+                    compressed = zlib.compress(serialized, level=6)
+                elif method == CompressionMethod.LZMA:
+                    import lzma
+                    compressed = lzma.compress(serialized, preset=6)
+                else:  # NONE
+                    compressed = serialized
             
             compressed_size = len(compressed)
             compression_time = time.time() - start_time
@@ -272,32 +314,40 @@ class CutoutCompressor:
             self.logger.error(f"Decompression failed: {e}")
             raise CutoutExtractionError(f"Failed to decompress cutout: {e}")
     
-    def _compress_numpy(self, cutout: Exposure) -> bytes:
-        """Compress cutout using NumPy-specific methods."""
+    def _compress_numpy_with_size(self, cutout: Exposure) -> Tuple[bytes, int]:
+        """Compress cutout using NumPy-specific methods and return byte payload plus raw byte size."""
         try:
-            # Extract image data
             masked_image = cutout.getMaskedImage()
-            image_array = masked_image.getImage().array
-            mask_array = masked_image.getMask().array
-            variance_array = masked_image.getVariance().array
-            
-            # Compress arrays separately
+            image_array = np.ascontiguousarray(masked_image.getImage().array)
+            mask_array = np.ascontiguousarray(masked_image.getMask().array)
+            variance_array = np.ascontiguousarray(masked_image.getVariance().array)
+
+            original_size = image_array.nbytes + mask_array.nbytes + variance_array.nbytes
             compressed_data = {
                 'image': zlib.compress(image_array.tobytes()),
                 'mask': zlib.compress(mask_array.tobytes()),
                 'variance': zlib.compress(variance_array.tobytes()),
                 'shape': image_array.shape,
-                'dtype': str(image_array.dtype)
+                'mask_shape': mask_array.shape,
+                'variance_shape': variance_array.shape,
+                'dtype': str(image_array.dtype),
+                'mask_dtype': str(mask_array.dtype),
+                'variance_dtype': str(variance_array.dtype),
             }
-            
-            return pickle.dumps(compressed_data)
-            
+
+            return pickle.dumps(compressed_data), original_size
+
         except Exception as e:
             self.logger.error(f"NumPy compression failed: {e}")
             raise
+
+    def _compress_numpy(self, cutout: Exposure) -> bytes:
+        """Compress cutout using NumPy-specific methods."""
+        compressed, _ = self._compress_numpy_with_size(cutout)
+        return compressed
     
     def _decompress_numpy(self, compressed_data: bytes) -> Tuple[Exposure, float]:
-        """Decompress NumPy-compressed cutout."""
+        """Decompress NumPy-compressed cutout into an Exposure-compatible container."""
         try:
             start_time = time.time()
             
@@ -309,21 +359,20 @@ class CutoutCompressor:
             mask_bytes = zlib.decompress(data['mask'])
             variance_bytes = zlib.decompress(data['variance'])
             
-            # Reconstruct arrays
+            # Reconstruct arrays with exact per-plane shapes and dtypes
             shape = data['shape']
-            dtype = np.dtype(data['dtype'])
+            mask_shape = data.get('mask_shape', shape)
+            variance_shape = data.get('variance_shape', shape)
+            image_dtype = np.dtype(data['dtype'])
+            mask_dtype = np.dtype(data.get('mask_dtype', 'uint16'))
+            variance_dtype = np.dtype(data.get('variance_dtype', data['dtype']))
             
-            image_array = np.frombuffer(image_bytes, dtype=dtype).reshape(shape)
-            mask_array = np.frombuffer(mask_bytes, dtype=np.uint16).reshape(shape)
-            variance_array = np.frombuffer(variance_bytes, dtype=dtype).reshape(shape)
+            image_array = np.frombuffer(image_bytes, dtype=image_dtype).reshape(shape).copy()
+            mask_array = np.frombuffer(mask_bytes, dtype=mask_dtype).reshape(mask_shape).copy()
+            variance_array = np.frombuffer(variance_bytes, dtype=variance_dtype).reshape(variance_shape).copy()
             
-            # Reconstruct cutout (simplified - would need full Exposure reconstruction)
-            # This is a placeholder - actual implementation would need to properly
-            # reconstruct the LSST Exposure object
             decompression_time = time.time() - start_time
-            
-            # For now, return None and time (would need proper Exposure reconstruction)
-            return None, decompression_time
+            return _NumPyExposure(image_array, mask_array, variance_array), decompression_time
             
         except Exception as e:
             self.logger.error(f"NumPy decompression failed: {e}")
@@ -352,10 +401,12 @@ class CutoutPrefetcher:
     def __init__(self, 
                  cache_manager: CacheManager,
                  max_prefetch_workers: int = 2,
-                 prefetch_strategy: PrefetchStrategy = PrefetchStrategy.SPATIAL):
+                 prefetch_strategy: PrefetchStrategy = PrefetchStrategy.SPATIAL,
+                 compressor: Optional[CutoutCompressor] = None):
         self.cache_manager = cache_manager
         self.max_prefetch_workers = max_prefetch_workers
         self.prefetch_strategy = prefetch_strategy
+        self.compressor = compressor
         self.access_history: deque = deque(maxlen=10000)
         self.prefetch_stats = {
             'requested': 0,
@@ -526,8 +577,14 @@ class CutoutPrefetcher:
             cutout = fetch_function(request.ra, request.dec, request.size, 
                                   request.filters[0] if request.filters else 'r')
             
+            # Compress before caching when compressor is enabled for the request
+            if self.compressor is not None and request.compression != CompressionMethod.NONE:
+                entry, _ = self.compressor.compress_cutout(cutout, request.compression)
+            else:
+                entry = cutout
+
             # Cache the result
-            self.cache_manager.put(cache_key, cutout)
+            self.cache_manager.put(cache_key, entry)
             
             # Record time saved for statistics
             fetch_time = time.time() - start_time
@@ -540,8 +597,8 @@ class CutoutPrefetcher:
             return False
     
     def _generate_cache_key(self, request: CutoutRequest) -> str:
-        """Generate cache key for a cutout request."""
-        return f"cutout_{request.ra:.6f}_{request.dec:.6f}_{request.size}_{'_'.join(request.filters)}"
+        """Generate cache key matching CutoutOptimizer lookups."""
+        return build_cutout_cache_key(request)
     
     def record_access(self, ra: float, dec: float, size: int, filters: List[str]):
         """Record an access for pattern analysis."""
@@ -604,7 +661,11 @@ class CutoutOptimizer:
         # Initialize optimization components
         self.size_manager = AdaptiveSizeManager() if enable_adaptive_sizing else None
         self.compressor = CutoutCompressor() if enable_compression else None
-        self.prefetcher = CutoutPrefetcher(cache_manager) if enable_prefetching else None
+        self.prefetcher = (
+            CutoutPrefetcher(cache_manager, compressor=self.compressor)
+            if enable_prefetching
+            else None
+        )
         
         # Performance tracking
         self.optimization_stats = {
@@ -784,7 +845,7 @@ class CutoutOptimizer:
     
     def _generate_cache_key(self, request: CutoutRequest) -> str:
         """Generate cache key for a cutout request."""
-        return f"opt_cutout_{request.ra:.6f}_{request.dec:.6f}_{request.size}_{'_'.join(request.filters)}_{request.compression.value}"
+        return build_cutout_cache_key(request)
     
     def get_optimization_statistics(self) -> Dict[str, Any]:
         """Get comprehensive optimization statistics."""
