@@ -180,9 +180,10 @@ class SpectralConv2d(nn.Module):
         B, C, H, W = x.shape
         x_ft = torch.fft.rfft2(x, norm="ortho")
         out_ft = torch.zeros(B, self.out_ch, H, W // 2 + 1, dtype=torch.cfloat, device=x.device)
-        m1, m2 = min(self.modes1, H), min(self.modes2, W // 2 + 1)
-        out_ft[:, :, :m1, :m2] = self.compl_mul(x_ft[:, :, :m1, :m2], self.w1_re[:, :, :m1, :m2], self.w1_im[:, :, :m1, :m2])
-        out_ft[:, :, -m1:, :m2] = self.compl_mul(x_ft[:, :, -m1:, :m2], self.w2_re[:, :, :m1, :m2], self.w2_im[:, :, :m1, :m2])
+        # split the rows between the two blocks so they never overlap on small (pooled) grids
+        p1, n1, m2 = min(self.modes1, (H + 1) // 2), min(self.modes1, H // 2), min(self.modes2, W // 2 + 1)
+        out_ft[:, :, :p1, :m2] = self.compl_mul(x_ft[:, :, :p1, :m2], self.w1_re[:, :, :p1, :m2], self.w1_im[:, :, :p1, :m2])
+        out_ft[:, :, -n1:, :m2] = self.compl_mul(x_ft[:, :, -n1:, :m2], self.w2_re[:, :, -n1:, :m2], self.w2_im[:, :, -n1:, :m2])
         return torch.fft.irfft2(out_ft, s=(H, W), norm="ortho")
 
 
