@@ -16,6 +16,7 @@
   <a href="https://deeplense.org/">Website</a> ·
   <a href="https://deeplense.org/research">Publications</a> ·
   <a href="https://deeplense.org/software">Software</a> ·
+  <a href="https://huggingface.co/DeepLense">Hugging Face</a> ·
   <a href="https://ml4sci.org/">ML4SCI</a> ·
   <a href="mailto:ml4-sci@cern.ch">Contact</a>
 </p>
@@ -36,6 +37,7 @@ A foreground galaxy bends light from a more distant source into arcs and rings. 
 | I want to… | Go to… |
 |---|---|
 | Understand the research program | [DeepLense research](https://deeplense.org/research) |
+| Download lensing datasets | [Datasets](#datasets) |
 | Find code for a particular experiment | [Project index](#project-index) |
 | Generate controlled lensing simulations | [DeepLenseSim](https://github.com/mwt5345/DeepLenseSim) |
 | Work with real source morphology | [DeepLense RealSky](https://github.com/lparis3/deeplens_update) |
@@ -127,18 +129,19 @@ Project names below follow the title recorded in each artifact's README. Where a
 | [Neural Operators for Lensing and PDE Benchmarks](Neural_operators_for_lensing_and_pde_benchmarks/) | Paras Balani · [@Metrex-Nova](https://github.com/Metrex-Nova) | Resolution transfer and operator-learning benchmarks |
 | [DeepLense AI Scientist](DeepLense_AI_Scientist_Aatmaj_Amol_Salunke/) | Aatmaj Amol Salunke · [@aatmaj28](https://github.com/aatmaj28) | Closed-loop architecture search and simulation code-generation agents |
 
-## Dataset vocabulary
+## Datasets
 
-Several historical projects use the same model names for simulated datasets. Treat this table as orientation; the project README and associated paper define the authoritative preprocessing and split.
+Browse the four simulated datasets in the [Gravitational Lensing Simulations collection](https://huggingface.co/collections/DeepLense/gravitational-lensing-simulations-6b2df90634182e51faecc0a1). Each dataset card includes sample images, split counts, loading instructions, and the paper to cite.
 
-| Dataset | Typical configuration | Common use |
-|---|---|---|
-| Model I | Synthetic lens and source profiles with controlled noise and dark-matter classes | Baselines and representation pretraining |
-| Model II | Euclid-like observing characteristics | Classification, regression, and transfer studies |
-| Model III | HST-like observing characteristics | Cross-instrument evaluation and downstream tasks |
-| Model IV | Real galaxy source morphology in a multichannel lensing setup | Realistic simulation and representation learning |
+| Dataset on Hugging Face | Size | Configuration | Common use |
+|---|---:|---|---|
+| [Model I](https://huggingface.co/datasets/DeepLense/gravitational-lensing-model-i) | 102,525 images | Synthetic galaxies, Gaussian point spread function, 150 × 150 pixels | Classification and representation learning |
+| [Model II](https://huggingface.co/datasets/DeepLense/gravitational-lensing-model-ii) | 104,104 images | Synthetic galaxies, Euclid-like observations, 64 × 64 pixels | Classification and axion mass regression |
+| [Model III](https://huggingface.co/datasets/DeepLense/gravitational-lensing-model-iii) | 104,396 images | Synthetic galaxies, HST-like observations, 64 × 64 pixels | Cross-instrument evaluation and domain adaptation |
+| [Model IV](https://huggingface.co/datasets/DeepLense/gravitational-lensing-model-iv) | 60,791 images | Real galaxy images as sources, Euclid-like simulations, single-channel 64 × 64 pixels | Representation learning with real source morphology |
+| [DiffLense](https://huggingface.co/datasets/DeepLense/gravitational-lensing-sr) | 2,888 pairs | Subaru Hyper Suprime-Cam (HSC) inputs at 64 × 64 pixels and Hubble Space Telescope (HST) targets at 128 × 128 pixels | Super-resolution |
 
-The early datasets were generated with [DeepLenseSim](https://github.com/mwt5345/DeepLenseSim), built around `lenstronomy`, `pyHalo`, and `Colossus`. Newer projects may use different simulators, survey products, or task-specific datasets.
+Models I–IV use [DeepLenseSim](https://github.com/mwt5345/DeepLenseSim), which builds on `lenstronomy`, `pyHalo`, and `Colossus`. For historical experiments, check the project README and associated paper for the exact preprocessing and splits.
 
 ## Related software
 
