@@ -28,10 +28,12 @@ def preprocess_lens_image(image):
 
     kernel_x = torch.tensor(
         [[[-0.5, 0.0, 0.5]]],
+        device=log_contrast.device,
         dtype=log_contrast.dtype,
     )
     kernel_y = torch.tensor(
         [[[-0.5], [0.0], [0.5]]],
+        device=log_contrast.device,
         dtype=log_contrast.dtype,
     )
 
@@ -72,11 +74,21 @@ class LensClassificationDataset(Dataset):
         if image.dtype == object:
             image = image[0]
         image = np.asarray(image, dtype=np.float32)
+        if image.ndim < 2:
+            raise ValueError(
+                f'Expected at least a 2D image array at {image_path}, got shape {image.shape}.'
+            )
         if image.ndim == 2:
             image = image[None, :, :]
         elif image.ndim == 3 and image.shape[0] != 1:
             image = image[:1]
         image = torch.from_numpy(image)
+        image = F.interpolate(
+            image.unsqueeze(0),
+            size=(64, 64),
+            mode='bilinear',
+            align_corners=False,
+        ).squeeze(0)
         return preprocess_lens_image(image), torch.tensor(label, dtype=torch.long)
 
 
@@ -155,13 +167,37 @@ def infer_encoder_embed_dim(encoder):
     raise ValueError('Could not infer encoder embedding dimension.')
 
 
-def load_frozen_encoder(checkpoint_path, device):
-    lens_model = LensModel(64, 4, 1).to(device)
+def _validate_patch_size(patch_size: int, image_size: int = 64) -> int:
+    if patch_size <= 0 or image_size % patch_size != 0:
+        raise ValueError(
+            f'patch_size must be a positive divisor of {image_size}, got {patch_size}.'
+        )
+    return patch_size
+
+
+def _infer_patch_size(state_dict: dict, default_patch_size: int) -> int:
+    """Infer encoder patch size from checkpoint weights when available."""
+    proj_weight = state_dict.get('vit_encoder.patch_embed.proj.weight')
+    if isinstance(proj_weight, torch.Tensor) and proj_weight.ndim == 4:
+        k_h, k_w = proj_weight.shape[-2], proj_weight.shape[-1]
+        if k_h == k_w:
+            return _validate_patch_size(int(k_h))
+    return _validate_patch_size(default_patch_size)
+
+
+def load_frozen_encoder(checkpoint_path, device, patch_size: int = 16):
     checkpoint_path = Path(checkpoint_path)
+    state_dict = None
     if checkpoint_path.exists():
         state_dict = torch.load(checkpoint_path, map_location=device)
         if isinstance(state_dict, dict) and 'model_state_dict' in state_dict:
             state_dict = state_dict['model_state_dict']
+        resolved_patch_size = _infer_patch_size(state_dict, patch_size)
+    else:
+        resolved_patch_size = _validate_patch_size(patch_size)
+
+    lens_model = LensModel(64, resolved_patch_size, 1).to(device)
+    if state_dict is not None:
         missing_keys, unexpected_keys = lens_model.load_state_dict(state_dict, strict=False)
         print(f'Loaded encoder checkpoint: {checkpoint_path}')
         if missing_keys:
