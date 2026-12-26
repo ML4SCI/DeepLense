@@ -5,6 +5,11 @@ import torch
 from torch import nn
 import torch.nn.functional as F
 
+try:
+    from .vae import vae
+except ImportError:
+    from models.vae import vae
+
 def plot(x_sampled,save_path=None):
     """ 
     input: output of model.decoder
@@ -22,14 +27,19 @@ def plot(x_sampled,save_path=None):
     plt.close()
     
 
-def sample( model = None, path=None, checkpoint = None, device=None, n=50,**kwargs):
+def sample( model = None, path=None, checkpoint = None, device=None, n=50, config=None, **kwargs):
     ''' 
-    use: sample(checkpoint = "path/to/checkpoint.pth")
+    use: sample(checkpoint = "path/to/checkpoint.pth", config=config)
     # if checkpoint is None, model is used to sample
     '''
     if checkpoint is not None:
-        model = BetaVAE()
+        if model is None:
+            if config is None:
+                raise ValueError("`config` must be provided when loading `checkpoint` without `model`.")
+            model = vae(config)
         model.load_state_dict(torch.load(checkpoint))
+    elif model is None:
+        raise ValueError("Either `model` or `checkpoint` must be provided.")
     if device is None:
         device = "cuda" if torch.cuda.is_available() else "cpu"
     
@@ -48,10 +58,11 @@ def reconstruction(model = None,
                    checkpoint = None,
                    device=None, n=50,
                    trainset = None,
+                   config=None,
                    #valset = datasets_['val'],
                      **kwargs):
     ''' 
-    use: reconstruction(checkpoint = "path/to/checkpoint.pth")
+    use: reconstruction(checkpoint = "path/to/checkpoint.pth", config=config)
     # if checkpoint is None, model is used to sample
     
     n: number of images to reconstruct
@@ -60,8 +71,13 @@ def reconstruction(model = None,
     
     '''
     if checkpoint is not None:
-        model = BetaVAE()
+        if model is None:
+            if config is None:
+                raise ValueError("`config` must be provided when loading `checkpoint` without `model`.")
+            model = vae(config)
         model.load_state_dict(torch.load(checkpoint))
+    elif model is None:
+        raise ValueError("Either `model` or `checkpoint` must be provided.")
     if device is None:
         device = "cuda" if torch.cuda.is_available() else "cpu"
     
@@ -117,7 +133,7 @@ class loss_beta(nn.Module):
             print("x_recon: ", x_recon)
             print("mu: ", mu)
             print("logvar: ", logvar)
-            print("beta: ", beta)
+            print("beta: ", self.beta)
 
         return recon_loss + self.beta*kl_loss#, recon_loss, kl_loss
 
