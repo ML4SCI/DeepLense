@@ -23,6 +23,7 @@ from torchvision.transforms import RandomRotation, Pad, Resize, ToTensor, Compos
 import torchvision.transforms as transforms
 from model import Equivariant_Network
 from resnet_model import resnet18
+from evaluation_utils import class_indices, labels_to_one_hot, load_model_checkpoint
 from sklearn.metrics import roc_curve, auc, confusion_matrix
 
 
@@ -59,7 +60,7 @@ class ECNN(object):
         self.current_time = current_time
 
         if mode == 'Test':
-            self.model.load_state_dict(torch.load('{}/best-model-parameters.pt'.format(os.path.join(self.log_dir,self.current_time),map_location=self.device)))
+            load_model_checkpoint(self.model, self.log_dir, self.current_time, self.device)
 
 
 
@@ -196,13 +197,6 @@ class ECNN(object):
 
         plt.legend()
     
-    def __to_one_hot_vector(self,num_class, label):
-        b = np.zeros((label.shape[0], num_class))
-        b[np.arange(label.shape[0]), label] = 1
-
-        return b.astype(int)
-    
-    
     def plot_ROC(self, testset, test_loader):
         
         plt.rcParams.update(plt.rcParamsDefault)
@@ -229,7 +223,7 @@ class ECNN(object):
                 correct += (prediction == t).sum().item()
                 print(correct/total*100)
 
-                one_hot_t = self.__to_one_hot_vector(3,t.cpu().numpy())
+                one_hot_t = labels_to_one_hot(t.cpu().numpy(), self.n_classes)
                 label_true_arr.append(one_hot_t)
 
         y_test = []
@@ -364,16 +358,17 @@ class ECNN(object):
 
         inv_map = {v: k for k, v in testset.class_to_idx.items()}
 
-        cnf_matrix = confusion_matrix(y_true, y_pred, labels=[0, 1, 2])
+        class_ids = class_indices(self.n_classes)
+        cnf_matrix = confusion_matrix(y_true, y_pred, labels=class_ids)
 
         np.set_printoptions(precision=2)
 
         # Plot non-normalized confusion matrix
         plt.figure()
         if self.use_CNN == False:
-            self.__plot_confusion_matrix(cnf_matrix, classes=[inv_map[0], inv_map[1], inv_map[2]],save_path = "{}/CM.png".format(os.path.join(self.log_dir, self.current_time)),title='Confusion matrix for '+self.sym_group[0]+str(self.N))
+            self.__plot_confusion_matrix(cnf_matrix, classes=[inv_map[i] for i in class_ids],save_path = "{}/CM.png".format(os.path.join(self.log_dir, self.current_time)),title='Confusion matrix for '+self.sym_group[0]+str(self.N))
         else:
-            self.__plot_confusion_matrix(cnf_matrix, classes=[inv_map[0], inv_map[1], inv_map[2]],save_path = "{}/CM.png".format(os.path.join(self.log_dir, self.current_time)),title='Confusion matrix for ResNet-18')
+            self.__plot_confusion_matrix(cnf_matrix, classes=[inv_map[i] for i in class_ids],save_path = "{}/CM.png".format(os.path.join(self.log_dir, self.current_time)),title='Confusion matrix for ResNet-18')
             
 
 
