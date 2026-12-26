@@ -57,6 +57,15 @@ class TrainDINO(TrainSSL):
             
         ):
         
+        if use_dense_prediction:
+            error = NotImplementedError(
+                "Dense prediction (use_dense_prediction=True) is not supported in TrainDINO "
+                "because DDINOLoss / DDINOLossL1 are not implemented in selfsupervised.losses."
+            )
+            if logger is not None:
+                logger.error(error)
+            raise error
+
         super().__init__(
             output_dir=output_dir,
             expt_name=expt_name,
@@ -148,33 +157,14 @@ class TrainDINO(TrainSSL):
         self.logger.info("Built Student and Teacher networks.\nBoth are initialized with same parameters")
 
         # loss
-        if self.use_dense_prediction and use_L1:
-            self.criterion = DDINOLossL1(
-                            output_dim = head_output_dim,
-                            num_crops = 2 + self.num_local_crops,
-                            warmup_teacher_temp = warmup_teacher_temp,
-                            teacher_temp = teacher_temp,
-                            warmup_teacher_temp_epochs = warmup_teacher_temp_epochs,
-                            nepochs = self.epochs
-                        ).to(self.device)
-        elif self.use_dense_prediction:
-            self.criterion = DDINOLoss(
-                            output_dim = head_output_dim,
-                            num_crops = 2 + self.num_local_crops,
-                            warmup_teacher_temp = warmup_teacher_temp,
-                            teacher_temp = teacher_temp,
-                            warmup_teacher_temp_epochs = warmup_teacher_temp_epochs,
-                            nepochs = self.epochs
-                        ).to(self.device)
-        else:
-            self.criterion = DINOLoss(
-                            output_dim = head_output_dim,
-                            num_crops = 2 + self.num_local_crops,
-                            warmup_teacher_temp = warmup_teacher_temp,
-                            teacher_temp = teacher_temp,
-                            warmup_teacher_temp_epochs = warmup_teacher_temp_epochs,
-                            nepochs = self.epochs
-                        ).to(self.device)
+        self.criterion = DINOLoss(
+                        output_dim = head_output_dim,
+                        num_crops = 2 + self.num_local_crops,
+                        warmup_teacher_temp = warmup_teacher_temp,
+                        teacher_temp = teacher_temp,
+                        warmup_teacher_temp_epochs = warmup_teacher_temp_epochs,
+                        nepochs = self.epochs
+                    ).to(self.device)
         # optimizer
         # lr is assigned by scheduler
         try:
