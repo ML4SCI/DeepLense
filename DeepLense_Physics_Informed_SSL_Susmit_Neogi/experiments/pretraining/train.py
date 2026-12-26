@@ -116,23 +116,23 @@ def physics_reconstruction_loss(model, batch):
     preprocessed, raw = batch
     _, _, psi, kappa, img_recon, raw_recon = model(preprocessed)
 
-    L_rec = F.mse_loss(img_recon, preprocessed)
-    L_raw_rec = F.mse_loss(raw_recon, raw)
-    L_poisson = physics.poisson_loss(psi, kappa)
-    L_curl = physics.deflection_consistency_loss(psi)
-    L_smooth_psi = total_variation(psi)
-    L_smooth_kappa = total_variation(kappa)
-    L_pos_kappa = F.relu(-kappa).pow(2).mean()
+    loss = REC_WEIGHT * F.mse_loss(img_recon, preprocessed) + RAW_REC_WEIGHT * F.mse_loss(raw_recon, raw)
 
-    return (
-        REC_WEIGHT * L_rec
-        + RAW_REC_WEIGHT * L_raw_rec
-        + POISSON_WEIGHT * L_poisson
-        + CURL_WEIGHT * L_curl
-        + SMOOTH_PSI_WEIGHT * L_smooth_psi
-        + SMOOTH_KAPPA_WEIGHT * L_smooth_kappa
-        + POS_KAPPA_WEIGHT * L_pos_kappa
-    )
+    # A disabled physics term is skipped instead of being multiplied by zero: 0 * NaN is
+    # NaN, so a non-finite value in a disabled term would otherwise poison the objective,
+    # and its branch would still be walked on backward for zero gradients.
+    if POISSON_WEIGHT:
+        loss = loss + POISSON_WEIGHT * physics.poisson_loss(psi, kappa)
+    if CURL_WEIGHT:
+        loss = loss + CURL_WEIGHT * physics.deflection_consistency_loss(psi)
+    if SMOOTH_PSI_WEIGHT:
+        loss = loss + SMOOTH_PSI_WEIGHT * total_variation(psi)
+    if SMOOTH_KAPPA_WEIGHT:
+        loss = loss + SMOOTH_KAPPA_WEIGHT * total_variation(kappa)
+    if POS_KAPPA_WEIGHT:
+        loss = loss + POS_KAPPA_WEIGHT * F.relu(-kappa).pow(2).mean()
+
+    return loss
 
 
 def train_one_epoch(model, dataloader, optimiser):
