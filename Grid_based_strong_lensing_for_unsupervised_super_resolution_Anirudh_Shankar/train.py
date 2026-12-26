@@ -13,6 +13,7 @@ from torch.utils.tensorboard import SummaryWriter
 from differentiable_lensing import DifferentiableLensing
 import data
 from sisr import SISR
+from training_utils import collect_validation_losses
 
 # === small helpers ===========================================================
 def strtobool(x):
@@ -157,6 +158,7 @@ if __name__ == '__main__':
 
     # --- training loop ------------------------------------------------------
     for epoch in range(args.epochs):
+        model.train()
         losses = []
         for i,lr_image in enumerate(tqdm(train_dataloader, desc=f"Training epoch {epoch+1} of {args.epochs}")):
             # lr_image shape expectation: (B, 1, H, W) maybe — they call .squeeze(1) below
@@ -199,8 +201,9 @@ if __name__ == '__main__':
         if args.log_train:
             writer.add_scalar("train_loss/total", np.mean(losses), global_step=epoch)
         print('[SYS] Train loss at epoch %d: %.6f'%(epoch+1, np.mean(losses)))
-                # --- validation loop -------------------------------------------------
-        for i,lr_image in enumerate(tqdm(val_dataloader, desc=f"Validation epoch {epoch+1} of {args.epochs}")):
+
+        # --- validation loop -------------------------------------------------
+        def validation_loss(lr_image):
             lr_image = lr_image.float().to(device).squeeze(1)
 
             # Source reconstruction
@@ -228,13 +231,18 @@ if __name__ == '__main__':
             convolved_upscaled_image_vd = lensing_module.compute_variation_density(convolved_upscaled_image_)
 
             total_loss = image_reconstruction_loss + source_reconstruction_loss + args.vdl_weight * F.mse_loss(interpolated_image_vd, convolved_upscaled_image_vd)
+            return total_loss
 
-            losses.append(total_loss.detach().item())
+        val_losses = collect_validation_losses(
+            model,
+            tqdm(val_dataloader, desc=f"Validation epoch {epoch+1} of {args.epochs}"),
+            validation_loss,
+        )
 
         # validation logging
         if args.log_train:
-            writer.add_scalar("val_loss/total", np.mean(losses), global_step=i)
-        print('[SYS] Validation loss at epoch %d: %.6f'%(epoch+1, np.mean(losses)))
+            writer.add_scalar("val_loss/total", np.mean(val_losses), global_step=epoch)
+        print('[SYS] Validation loss at epoch %d: %.6f'%(epoch+1, np.mean(val_losses)))
 
     # save model weights at the end
     torch.save(model.state_dict(), '%s_weights.pt'%args.exp_name)
