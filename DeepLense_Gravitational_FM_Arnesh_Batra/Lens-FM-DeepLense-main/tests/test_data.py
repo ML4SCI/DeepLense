@@ -76,3 +76,15 @@ def test_shift_image_and_training_jitter(fake_root):
     assert shifted[0, 1, 0] == image[0, 0, 1] and shifted[0, 0, 0] == image.min()
     jittered = LensClassificationDataset(fake_root, 32, jitter=2)
     assert jittered[0]["image"].shape == (1, 32, 32)
+
+
+def test_shift_image_out_of_bounds_returns_min_filled():
+    from lens_lejepa.data.io import shift_image
+
+    image = np.arange(10, 34, dtype=np.float32).reshape(1, 4, 6)
+    expected = np.full_like(image, image.min())
+    for dy, dx in [(4, 0), (5, 0), (-4, 0), (-5, 0), (0, 6), (0, 7), (0, -6), (0, -7)]:
+        shifted = shift_image(image, dy, dx)
+        assert shifted.shape == image.shape
+        assert shifted.dtype == image.dtype
+        assert np.array_equal(shifted, expected)
