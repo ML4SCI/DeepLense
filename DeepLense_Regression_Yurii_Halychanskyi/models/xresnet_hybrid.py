@@ -1,13 +1,16 @@
+import math
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
 from torch.nn.modules import conv
 from torch.nn.modules.utils import _pair
-import torch.nn as nn
 from fastai.basics import *
 from fastai.vision.all import *
 
 #iteratively solve for inverse sqrt of a matrix
 def isqrt_newton_schulz_autograd(A, numIters):
     dim = A.shape[0]
-    normA=A.norm()
+    normA = A.norm().clamp_min(1e-12)
     Y = A.div(normA)
     I = torch.eye(dim,dtype=A.dtype,device=A.device)
     Z = torch.eye(dim,dtype=A.dtype,device=A.device)
@@ -16,6 +19,22 @@ def isqrt_newton_schulz_autograd(A, numIters):
         T = 0.5*(3.0*I - Z@Y)
         Y = Y@T
         Z = T@Z
+    A_isqrt = Z / torch.sqrt(normA)
+    return A_isqrt
+
+
+def isqrt_newton_schulz_autograd_batch(A, numIters):
+    """Iteratively compute inverse matrix square root for batched SPD matrices."""
+    batch_size, dim, _ = A.shape
+    normA = A.reshape(batch_size, -1).norm(2, dim=1).view(batch_size, 1, 1).clamp_min(1e-12)
+    Y = A.div(normA)
+    I = torch.eye(dim, dtype=A.dtype, device=A.device).unsqueeze(0).expand_as(A)
+    Z = torch.eye(dim, dtype=A.dtype, device=A.device).unsqueeze(0).expand_as(A)
+
+    for _ in range(numIters):
+        T = 0.5 * (3.0 * I - Z.bmm(Y))
+        Y = Y.bmm(T)
+        Z = T.bmm(Z)
     A_isqrt = Z / torch.sqrt(normA)
     return A_isqrt
 
@@ -87,12 +106,12 @@ class FastDeconv(conv._ConvNd):
             if self.groups==1:
                 #Cov = X.t() @ X / X.shape[0] + self.eps * torch.eye(X.shape[1], dtype=X.dtype, device=X.device)
                 Id=torch.eye(X.shape[1], dtype=X.dtype, device=X.device)
-                Cov = torch.addmm(self.eps, Id, 1. / X.shape[0], X.t(), X)
+                Cov = torch.addmm(Id, X.t(), X, beta=self.eps, alpha=1. / X.shape[0])
                 deconv = isqrt_newton_schulz_autograd(Cov, self.n_iter)
             else:
                 X = X.view(-1, self.groups, self.num_features).transpose(0, 1)
                 Id = torch.eye(self.num_features, dtype=X.dtype, device=X.device).expand(self.groups, self.num_features, self.num_features)
-                Cov = torch.baddbmm(self.eps, Id, 1. / X.shape[1], X.transpose(1, 2), X)
+                Cov = torch.baddbmm(Id, X.transpose(1, 2), X, beta=self.eps, alpha=1. / X.shape[1])
 
                 deconv = isqrt_newton_schulz_autograd_batch(Cov, self.n_iter)
 
@@ -110,11 +129,13 @@ class FastDeconv(conv._ConvNd):
         #4. X * deconv * conv = X * (deconv * conv)
         if self.groups==1:
             w = self.weight.view(-1, self.num_features, C // B).transpose(1, 2).contiguous().view(-1,self.num_features) @ deconv
-            b = self.bias - (w @ (X_mean.unsqueeze(1))).view(self.weight.shape[0], -1).sum(1)
+            bias_shift = (w @ (X_mean.unsqueeze(1))).view(self.weight.shape[0], -1).sum(1)
+            b = (self.bias - bias_shift) if self.bias is not None else -bias_shift
             w = w.view(-1, C // B, self.num_features).transpose(1, 2).contiguous()
         else:
             w = self.weight.view(C//B, -1,self.num_features)@deconv
-            b = self.bias - (w @ (X_mean.view( -1,self.num_features,1))).view(self.bias.shape)
+            bias_shift = (w @ (X_mean.view(-1, self.num_features, 1))).view(self.weight.shape[0])
+            b = (self.bias - bias_shift) if self.bias is not None else -bias_shift
 
         w = w.view(self.weight.shape)
         x= F.conv2d(x, w, b, self.stride, self.padding, self.dilation, self.groups)
@@ -142,6 +163,7 @@ class XResNet_hybrid(nn.Sequential):
     def __init__(self, block, expansion, layers, p=0.0, c_in=3, n_out=1000, stem_szs=(32,32,64),
                  widen=1.0, sa=False, act_cls=defaults.activation, **kwargs):
         #store_attr(self, 'block,expansion,act_cls')
+        device = kwargs.pop('device', None)
         self.block = block
         self.expansion = expansion
         self.act_cls = act_cls
@@ -160,6 +182,8 @@ class XResNet_hybrid(nn.Sequential):
             nn.Linear(block_szs[-1]*expansion, n_out),
         )
         init_cnn(self)
+        if device is not None:
+            self.to(device)
 
     def _make_blocks(self, layers, block_szs, sa, **kwargs):
         return [self._make_layer(ni=block_szs[i], nf=block_szs[i+1], blocks=l,
