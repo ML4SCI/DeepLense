@@ -8,6 +8,16 @@ import torchvision.transforms.functional as F
 from typing import Tuple, Union, List
 import time
 
+try:
+    from .MultiLocallySelfAttention import MultiLocallySelfAttention
+    from .FeedForwardBlock import FeedForwardBlock
+except (ImportError, ValueError):
+    try:
+        from MultiLocallySelfAttention import MultiLocallySelfAttention
+        from FeedForwardBlock import FeedForwardBlock
+    except ImportError:
+        pass
+
 class TransformerLSABlock(nn.Module):
     def __init__(self,
                  embedding_dim: int,
@@ -44,11 +54,12 @@ class TransformerLSABlock(nn.Module):
 
     def forward(self, key: torch.Tensor, query: Union[torch.Tensor, None] = None, value: Union[torch.Tensor, None] = None) -> torch.Tensor:
         batch_size = key.shape[0]
-        key = key.to(self.device)
+        device = self.temperature.device
+        key = key.to(device)
 
         if query is None:
             query = self.query_T(key)
-            query = (query / self.temperature).to(self.device)
+            query = (query / self.temperature).to(device)
         if value is None:
             value = self.value_T(key)
 
