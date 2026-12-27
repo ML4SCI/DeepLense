@@ -42,6 +42,9 @@ def train_epoch(model, dataloader, criterion, optimizer, scheduler, example_ct):
         #batch loss
         train_loss.append(loss.detach().cpu().numpy())
 
+    if len(train_loss) == 0:
+        raise ValueError("train_loader must contain at least one batch.")
+
     return model, np.mean(train_loss), example_ct
 
 
@@ -72,10 +75,13 @@ def test_epoch(model, dataloader,criterion):
             loss = criterion(y_pred, y_truth)
             losses.append(loss.detach().cpu().numpy())
 
+    if len(losses) == 0:
+        raise ValueError("dataloader must contain at least one batch.")
+
     return y_pred_list, y_truth_list, np.mean(losses)
 
 
-def plot_results(model, dataloader, criterion):
+def plot_results(model, dataloader, criterion, epoch=None):
     y_pred_list, y_truth_list, _ = test_epoch(model, dataloader, criterion)
     
     def flatten_list(x):
@@ -96,15 +102,21 @@ def plot_results(model, dataloader, criterion):
     plt.draw()
     
 
-def fit_model(model, checkpoint_path):
-    
+def fit_model(model, checkpoint_path, train_loader=None, val_loader=None):
+        if train_loader is None:
+            train_loader = globals().get("train_loader")
+        if val_loader is None:
+            val_loader = globals().get("val_loader")
+        if train_loader is None or val_loader is None or len(train_loader) == 0 or len(val_loader) == 0:
+            raise ValueError("Non-empty train_loader and val_loader are required.")
+
         optimizer = Ranger(model.parameters(), lr = LEARNING_RATE)
-        scheduler = optim.lr_scheduler.OneCycleLR(optimizer, LEARNING_RATE, epochs = EPOCHS, steps_per_epoch = len(train_loader), verbose = False)
+        scheduler = optim.lr_scheduler.OneCycleLR(optimizer, LEARNING_RATE, epochs = EPOCHS, steps_per_epoch = len(train_loader))
         criterion = nn.MSELoss()
 
         loss_dict = {'train_loss':[],'val_loss':[]}
         example_ct = 0  # number of examples seen
-        min_val_loss = 999 #high value to initlialize
+        min_val_loss = float("inf")
 
         for epoch in range(EPOCHS):
             print(f"Epoch {epoch+1}/{EPOCHS}:")
