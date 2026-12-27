@@ -55,32 +55,30 @@ def train_one_epoch(train_loader,encoder,classifier,device,optimizer,criterion,e
         batch_size = labels.size(0)
         
         loss = criterion(output,labels.float())
-        
-        out = F.sigmoid(output)
+        loss.backward()
+        optimizer.step()
+        optimizer.zero_grad()
+        scheduler.step()
+
+        losses.update(loss.item(), batch_size)
+        out = torch.sigmoid(output)
         outputs = out.cpu().detach().numpy()
         targets = labels.cpu().detach().numpy()
-        try:
-            auc = roc_auc_score(targets, outputs)
-            accuracy = accuracy_score(targets, outputs > 0.5)
-            losses.update(loss.item(), batch_size)
-            scores1.update(auc.item(), batch_size)
-            scores2.update(accuracy.item(), batch_size)
-            
-            loss.backward()
+        accuracy = float(accuracy_score(targets, outputs > 0.5))
+        scores2.update(accuracy, batch_size)
 
-            optimizer.step()
-            optimizer.zero_grad()
-            
-            scheduler.step() 
-            
-            global_step += 1
-        
-            loop.set_description(f"Epoch {e+1}/{epochs}")
-            loop.set_postfix(loss = loss.item(), auc = auc.item(), acc = accuracy.item() ,stage = 'train')
-        
-            
-        except ValueError:
-            pass     
+        auc_display = float('nan')
+        if len(np.unique(targets)) > 1:
+            try:
+                auc_val = float(roc_auc_score(targets, outputs))
+                scores1.update(auc_val, batch_size)
+                auc_display = auc_val
+            except ValueError:
+                pass
+
+        global_step += 1
+        loop.set_description(f"Epoch {e+1}/{epochs}")
+        loop.set_postfix(loss = loss.item(), auc = auc_display, acc = accuracy ,stage = 'train')
     return losses.avg,scores1.avg,scores2.avg
 
 def val_one_epoch(loader,encoder,classifier,device,criterion):
@@ -102,19 +100,24 @@ def val_one_epoch(loader,encoder,classifier,device,criterion):
         with torch.no_grad():
             output = classifier(encoder(image))
         loss =criterion(output,labels.float()) 
-        out = F.sigmoid(output)
+        losses.update(loss.item(), batch_size)
+        out = torch.sigmoid(output)
         outputs = out.cpu().detach().numpy()
         targets = labels.cpu().detach().numpy()
-        try:
-            auc = roc_auc_score(targets, outputs)
-            accuracy = accuracy_score(targets, outputs > 0.5)
-            losses.update(loss.item(), batch_size)
-            scores1.update(auc.item(), batch_size)
-            scores2.update(accuracy.item(), batch_size)
-            loop.set_postfix(loss = loss.item(), auc = auc.item(), acc = accuracy.item() ,stage = 'val')
-            global_step += 1
-        except ValueError:
-            pass
+        accuracy = float(accuracy_score(targets, outputs > 0.5))
+        scores2.update(accuracy, batch_size)
+
+        auc_display = float('nan')
+        if len(np.unique(targets)) > 1:
+            try:
+                auc_val = float(roc_auc_score(targets, outputs))
+                scores1.update(auc_val, batch_size)
+                auc_display = auc_val
+            except ValueError:
+                pass
+
+        loop.set_postfix(loss = loss.item(), auc = auc_display, acc = accuracy ,stage = 'val')
+        global_step += 1
 
     return losses.avg,scores1.avg,scores2.avg
 
@@ -181,8 +184,8 @@ def plot_train_metrics(ta , tl , va , vl):
 
 def inference_func(encoder ,  classifier,test_loader , device, e_path, c_path ):
 
-    encoder.load_state_dict(torch.load(e_path))
-    classifier.load_state_dict(torch.load(c_path))
+    encoder.load_state_dict(torch.load(e_path, map_location=device))
+    classifier.load_state_dict(torch.load(c_path, map_location=device))
     encoder.eval()
     classifier.eval()
     bar = tqdm(test_loader)

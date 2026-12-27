@@ -10,7 +10,6 @@ from sklearn.metrics import accuracy_score
 from sklearn.metrics import roc_curve, auc
 from sklearn.metrics import roc_auc_score
 from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay
-import albumentations as A
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -119,19 +118,24 @@ def val_one_epoch(loader,target_encoder,classifier,criterion,device):
         with torch.no_grad():
             output = classifier(target_encoder(image))
         loss =criterion(output,labels.float()) 
-        out = F.sigmoid(output)
+        losses.update(loss.item(), batch_size)
+        out = torch.sigmoid(output)
         outputs = out.cpu().detach().numpy()
         targets = labels.cpu().detach().numpy()
-        try:
-            auc = roc_auc_score(targets, outputs)
-            accuracy = accuracy_score(targets, outputs > 0.5)
-            losses.update(loss.item(), batch_size)
-            scores1.update(auc.item(), batch_size)
-            scores2.update(accuracy.item(), batch_size)
-            loop.set_postfix(loss = loss.item(), auc = auc.item(), acc = accuracy.item() ,stage = 'val')
-            global_step += 1
-        except ValueError:
-            pass
+        accuracy = float(accuracy_score(targets, outputs > 0.5))
+        scores2.update(accuracy, batch_size)
+
+        auc_display = float('nan')
+        if len(np.unique(targets)) > 1:
+            try:
+                auc_val = float(roc_auc_score(targets, outputs))
+                scores1.update(auc_val, batch_size)
+                auc_display = auc_val
+            except ValueError:
+                pass
+
+        loop.set_postfix(loss = loss.item(), auc = auc_display, acc = accuracy ,stage = 'val')
+        global_step += 1
 
     return losses.avg,scores1.avg,scores2.avg  
 
@@ -184,8 +188,8 @@ def fit(s_loader,t_loader ,tv_loader, s_encoder , t_encoder , discriminator,clas
 
 def test_func(t_encoder ,  classifier,test_loader , device, e_path, c_path ):
 
-    t_encoder.load_state_dict(torch.load(e_path))
-    classifier.load_state_dict(torch.load(c_path))
+    t_encoder.load_state_dict(torch.load(e_path, map_location=device))
+    classifier.load_state_dict(torch.load(c_path, map_location=device))
     t_encoder.eval()
     classifier.eval()
     bar = tqdm(test_loader)
