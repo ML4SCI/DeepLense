@@ -4,7 +4,11 @@ from torch import nn
 from torch import Tensor
 from typing import Tuple, Union, List
 import torchvision.transforms as transforms
-from models import FeedForward, TransformerLSABlock, Flatten, ShiftedPatchTokenization, RelativisticPhysicalInformedEncoder
+from .feedforward import FeedForward
+from .flatten import Flatten
+from .rpi_encoder import RelativisticPhysicalInformedEncoder
+from .spt import ShiftedPatchTokenization
+from .transformer_lsa_block import TransformerLSABlock
 
 class Lensiformer(nn.Module):
     def __init__(self,

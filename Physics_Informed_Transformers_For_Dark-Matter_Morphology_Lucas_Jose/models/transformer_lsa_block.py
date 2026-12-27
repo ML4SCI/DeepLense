@@ -4,7 +4,8 @@ from torch import nn
 from torch import Tensor
 from typing import Tuple, Union, List
 import torchvision.transforms as transforms
-from models import FeedForward
+from .feedforward import FeedForward
+from .mlsa import MultiLocallySelfAttention
 
 class TransformerLSABlock(nn.Module):
 
@@ -85,12 +86,16 @@ class TransformerLSABlock(nn.Module):
             Tensor: The output tensor after applying multi-locally self-attention,
                     layer normalization, feedforward network, and dropout.
         """
-        # Prepare key, query, and value tensors
-        key = key.to(self.device)
+        # Prepare key, query, and value tensors on the runtime tensor device
+        target_device = key.device
         if query is None:
-            query = (key / self.temperature).to(self.device)
+            query = key / self.temperature.to(target_device)
+        else:
+            query = query.to(target_device)
         if value is None:
-            value = key.to(self.device)
+            value = key
+        else:
+            value = value.to(target_device)
 
         # apply multi-locally self-attention
         value = value + self.mlsa(key, query, value)
