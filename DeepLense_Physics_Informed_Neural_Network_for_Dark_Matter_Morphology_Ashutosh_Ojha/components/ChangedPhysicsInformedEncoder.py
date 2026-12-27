@@ -9,6 +9,13 @@ from typing import Tuple, Union, List
 import time
 import timm
 
+try:
+    from .Physics import Physics
+    from .TransformerLSABlock import TransformerLSABlock
+except ImportError:
+    from Physics import Physics
+    from TransformerLSABlock import TransformerLSABlock
+
 class ChangedPhysicsInformedEncoder(nn.Module):
     def __init__(self, image_size, patch_size, embedding_dim, num_patches, num_heads,
                  hidden_dim, transformer_block_activation_function, num_transformer_block,
@@ -52,13 +59,14 @@ class ChangedPhysicsInformedEncoder(nn.Module):
         self.total_features = (self.num_patches + 1) * self.embedding_dim
         self.transformer.append(nn.Linear(self.total_features, 1))
         self.physics = Physics(mag=1)
-        self.imones = torch.ones((self.image_size,self.image_size)).to(self.device)
-        self.imones_1d = torch.ones((self.image_size*self.image_size)).to(self.device)
+        self.register_buffer("imones", torch.ones((self.image_size, self.image_size)).to(self.device))
+        self.register_buffer("imones_1d", torch.ones((self.image_size * self.image_size)).to(self.device))
         # Create a grid for image coordinates
         self.profile_size = self.image_size
         self.half_profile_size = self.profile_size // 2
 
     def image_to_source(self, image, centre=None, E_r=None, deflection=None, gradient=None):
+        target_device = image.device
         length, width = image.shape
         pixel_width = (self.max_angle - self.min_angle) / length
         if centre is None:
@@ -68,8 +76,8 @@ class ChangedPhysicsInformedEncoder(nn.Module):
             centre_x = centre_x.item()
             centre_y = centre_y.item()
         
-        range_indices_x = torch.arange(-(centre_x - 1), length - (centre_x - 1), device=self.device)
-        range_indices_y = torch.arange(-(centre_y - 1), width - (centre_y - 1), device=self.device)
+        range_indices_x = torch.arange(-(centre_x - 1), length - (centre_x - 1), device=target_device)
+        range_indices_y = torch.arange(-(centre_y - 1), width - (centre_y - 1), device=target_device)
 
         x, y = torch.meshgrid(range_indices_x, range_indices_y, indexing='ij')
         x, y = x * pixel_width, y * pixel_width
@@ -89,7 +97,7 @@ class ChangedPhysicsInformedEncoder(nn.Module):
             xdef = np.gradient(gradient, axis=0)
             ydef = np.gradient(gradient, axis=1)
         elif E_r is not None:
-            k = torch.ones((length, width), device=self.device) * E_r
+            k = torch.ones((length, width), device=target_device) * E_r
             xdef = (k * x) / r
             ydef = (k * y) / r
         else:
@@ -104,7 +112,7 @@ class ChangedPhysicsInformedEncoder(nn.Module):
         by = torch.clamp(by + centre_y * self.source_mag, 0, width * self.source_mag - 1).long()
 
         # Initialize the output image tensor
-        sourceimage = torch.zeros((length * self.source_mag, width * self.source_mag), dtype=torch.float, device=self.device)
+        sourceimage = torch.zeros((length * self.source_mag, width * self.source_mag), dtype=torch.float, device=target_device)
         
         # Flatten the image and coordinates
         flat_image = image.view(-1)
@@ -116,11 +124,11 @@ class ChangedPhysicsInformedEncoder(nn.Module):
 
         # Scatter add the values to sourceimage
         sourceimage_flat = sourceimage.view(-1)
-        count  = torch.zeros_like(sourceimage_flat)
+        count = torch.zeros_like(sourceimage_flat)
         sourceimage_flat = sourceimage_flat.scatter_add(0, one_d_indices, flat_image)
-        count = count.scatter_add(0, one_d_indices, self.imones_1d)
-        mask = count!=0
-        sourceimage_flat[mask]/=count[mask]
+        count = count.scatter_add(0, one_d_indices, self.imones_1d.to(target_device))
+        mask = count != 0
+        sourceimage_flat = torch.where(mask, sourceimage_flat / count.clamp_min(1.0), sourceimage_flat)
         sourceimage = sourceimage_flat.view(sourceimage.shape)
 
         return sourceimage
@@ -128,9 +136,10 @@ class ChangedPhysicsInformedEncoder(nn.Module):
 
     def forward(self, input_images, patches,distortion):
         # Move tensors to the appropriate device
-        input_images = input_images.to(self.device)
-        distortion = distortion.to(self.device)
-        patches = patches.to(self.device)
+        target_device = self.imones_1d.device
+        input_images = input_images.to(target_device)
+        distortion = distortion.to(target_device)
+        patches = patches.to(target_device)
 
         batch_size = input_images.shape[0]
 

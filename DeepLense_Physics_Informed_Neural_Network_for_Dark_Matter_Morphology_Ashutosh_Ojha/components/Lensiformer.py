@@ -5,9 +5,22 @@ import matplotlib.pyplot as plt
 import torch
 import torch.nn as nn
 import torchvision.transforms.functional as F
-from typing import Tuple, Union, List
+from typing import Tuple, Union, List, Optional
 import time
 import timm
+
+try:
+    from .FeedForwardBlock import FeedForwardBlock
+    from .Flatten import Flatten
+    from .PhysicsInformedEncoder import PhysicsInformedEncoder
+    from .ShiftPatchTokenizer import ShiftPatchTokenizer
+    from .TransformerLSABlock import TransformerLSABlock
+except ImportError:
+    from FeedForwardBlock import FeedForwardBlock
+    from Flatten import Flatten
+    from PhysicsInformedEncoder import PhysicsInformedEncoder
+    from ShiftPatchTokenizer import ShiftPatchTokenizer
+    from TransformerLSABlock import TransformerLSABlock
 
 class Lensiformer(nn.Module):
     def __init__(self,
@@ -107,14 +120,18 @@ class Lensiformer(nn.Module):
         #base_network = BaseNetwork()
         #self.siam = SiameseNetwork(base_network, 2)
         
-    def invert_lens(self, images: torch.Tensor) -> torch.Tensor:
+    def invert_lens(self, images: torch.Tensor, distortions: Optional[torch.Tensor] = None) -> Tuple[torch.Tensor, torch.Tensor]:
         batch_size = images.size(0)
         images_T = images.reshape(batch_size, 1, self.image_size, self.image_size)
+        if distortions is None:
+            distortions = torch.ones_like(images_T)
+        else:
+            distortions = distortions.reshape(batch_size, 1, self.image_size, self.image_size)
         # Tokenize input images into patches
         initial_patches = self.initial_tokenizer(images_T)
 
         # Encode images and patches
-        lens_corrected_images = self.encoder(images, initial_patches)
+        lens_corrected_images = self.encoder(images_T, initial_patches, distortions)
 
         return lens_corrected_images
 
@@ -128,8 +145,9 @@ class Lensiformer(nn.Module):
         Returns:
             Tensor: Model predictions with shape (batch_size, num_classes).
         """
-        images = images.to(self.device)
-        distortions = distortions.to(self.device)
+        target_device = self.initial_tokenizer.class_embedding.device
+        images = images.to(target_device)
+        distortions = distortions.to(target_device)
         batch_size = images.size(0)
 
         # Tokenize input images into patches
@@ -140,11 +158,11 @@ class Lensiformer(nn.Module):
         #print("images",images.shape)
         
         info,lens_corrected_images = self.encoder(images, initial_patches,distortions)
-        source = lens_corrected_images.view(batch_size,1,64,64)
-        source = source.to(self.device)
+        source = lens_corrected_images.view(batch_size, 1, self.image_size, self.image_size)
+        source = source.to(target_device)
         
         source_patches = self.secondary_tokenizer(source)
-        concatenated = torch.concat((dis_patches,source_patches-initial_patches),dim=2)
+        concatenated = source_patches
         # Pass through transformer blocks
         verbose = 2
         if verbose ==0:
@@ -154,7 +172,7 @@ class Lensiformer(nn.Module):
             print("concat feats",concatenated.shape)
 
         for block in self.transformer_blocks:
-            concatenated = block(key = dis_patches,value = initial_patches,query = source_patches)
+            concatenated = block(key=dis_patches, value=initial_patches, query=concatenated)
         # Flatten the patches
         flattened_patches = self.flatten_layer(concatenated)
         # Generate final predictions

@@ -34,12 +34,15 @@ class MultiLocallySelfAttention(nn.Module):
         #self.attention_mask = torch.ones(1 + self.num_patches, 1 + self.num_patches, dtype=torch.bool)
         #self.attention_mask = self.attention_mask.triu(1) + self.attention_mask.tril(-1)
         #self.attention_mask = self.attention_mask.to(self.device)
-        self.attention_mask = torch.eye(1 + self.num_patches, 1 + self.num_patches, dtype=torch.bool, requires_grad=False)
-        self.attention_mask = self.attention_mask.to(device)
+        self.register_buffer(
+            "attention_mask",
+            torch.eye(1 + self.num_patches, 1 + self.num_patches, dtype=torch.bool).to(device),
+        )
 
         # Initializing the multi-head self-attention layer
         self.mha = nn.MultiheadAttention(self.embedding_dim, self.num_heads, dropout=self.dropout, batch_first=True)
         
     def forward(self, key, query, value):
-        x, _ = self.mha(query, key, value, attn_mask=self.attention_mask)
+        attn_mask = self.attention_mask.to(query.device)
+        x, _ = self.mha(query, key, value, attn_mask=attn_mask)
         return x

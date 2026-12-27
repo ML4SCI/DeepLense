@@ -5,9 +5,22 @@ import matplotlib.pyplot as plt
 import torch
 import torch.nn as nn
 import torchvision.transforms.functional as F
-from typing import Tuple, Union, List
+from typing import Tuple, Union, List, Optional
 import time
 import timm
+
+try:
+    from .ChangedPhysicsInformedEncoder import ChangedPhysicsInformedEncoder
+    from .FeedForwardBlock import FeedForwardBlock
+    from .Flatten import Flatten
+    from .ShiftPatchTokenizer import ShiftPatchTokenizer
+    from .TransformerLSABlock import TransformerLSABlock
+except ImportError:
+    from ChangedPhysicsInformedEncoder import ChangedPhysicsInformedEncoder
+    from FeedForwardBlock import FeedForwardBlock
+    from Flatten import Flatten
+    from ShiftPatchTokenizer import ShiftPatchTokenizer
+    from TransformerLSABlock import TransformerLSABlock
 
 class Decoder(nn.Module):
     def __init__(self,
@@ -24,7 +37,8 @@ class Decoder(nn.Module):
                  num_transformer_blocks: int,
                  mode:str,
                  device: torch.device,
-                 dropout_rate: float = 0.1):
+                 dropout_rate: float = 0.1,
+                 pretrained: bool = True):
         """
         Initializes Lensformer, a Relativistic Physics-Informed Vision Transformer (PIViT) Architecture for Dark Matter Morphology.
 
@@ -91,15 +105,17 @@ class Decoder(nn.Module):
         # Flatten and FeedForward layers
         self.flatten_layer = Flatten((self.initial_tokenizer.get_num_patches() + 1) * embed_dim)
         if mode=="large":
-            self.decoder1 = timm.create_model("efficientnet_b0",pretrained = True)
+            self.decoder1 = timm.create_model("efficientnet_b0", pretrained=pretrained)
             self.decoder1.conv_stem = nn.Conv2d(1, 32, kernel_size=(3, 3), stride=(2, 2), padding=(1, 1), bias=False)
-            self.decoder2 = timm.create_model("efficientnet_b0",pretrained = True)
+            self.decoder2 = timm.create_model("efficientnet_b0", pretrained=pretrained)
             self.decoder2.conv_stem = nn.Conv2d(1, 32, kernel_size=(3, 3), stride=(2, 2), padding=(1, 1), bias=False)
-        if mode=="small":
-            self.decoder1 = timm.create_model("mobilenetv3_small_050",pretrained = True)
+        elif mode=="small":
+            self.decoder1 = timm.create_model("mobilenetv3_small_050", pretrained=pretrained)
             self.decoder1.conv_stem = nn.Conv2d(1, 16, kernel_size=(3, 3), stride=(2, 2), padding=(1, 1), bias=False)
-            self.decoder2 = timm.create_model("mobilenetv3_small_050",pretrained = True)
+            self.decoder2 = timm.create_model("mobilenetv3_small_050", pretrained=pretrained)
             self.decoder2.conv_stem = nn.Conv2d(1, 16, kernel_size=(3, 3), stride=(2, 2), padding=(1, 1), bias=False)
+        else:
+            raise ValueError(f"Unsupported mode {mode!r}; expected 'large' or 'small'.")
         
         self.fc = FeedForwardBlock(in_dim = 1000*2,
                                                   out_dim = num_classes,
@@ -110,14 +126,18 @@ class Decoder(nn.Module):
                                                   dropout=dropout_rate)
         #self.fc = nn.Linear(1000*2,num_classes)
         
-    def invert_lens(self, images: torch.Tensor) -> torch.Tensor:
+    def invert_lens(self, images: torch.Tensor, distortions: Optional[torch.Tensor] = None) -> Tuple[torch.Tensor, torch.Tensor]:
         batch_size = images.size(0)
         images_T = images.reshape(batch_size, 1, self.image_size, self.image_size)
+        if distortions is None:
+            distortions = torch.ones_like(images_T)
+        else:
+            distortions = distortions.reshape(batch_size, 1, self.image_size, self.image_size)
         # Tokenize input images into patches
         initial_patches = self.initial_tokenizer(images_T)
 
         # Encode images and patches
-        lens_corrected_images = self.encoder(images, initial_patches)
+        lens_corrected_images = self.encoder(images_T, initial_patches, distortions)
 
         return lens_corrected_images
 
@@ -131,8 +151,9 @@ class Decoder(nn.Module):
         Returns:
             Tensor: Model predictions with shape (batch_size, num_classes).
         """
-        images = images.to(self.device)
-        distortions = distortions.to(self.device)
+        target_device = self.initial_tokenizer.class_embedding.device
+        images = images.to(target_device)
+        distortions = distortions.to(target_device)
         batch_size = images.size(0)
         distortions = distortions.view(batch_size,1,self.image_size,self.image_size)
 
@@ -140,8 +161,8 @@ class Decoder(nn.Module):
         initial_patches = self.initial_tokenizer(images.reshape(batch_size, 1, self.image_size, self.image_size))
         
         info,lens_corrected_images = self.encoder(images, initial_patches,distortions)
-        source = lens_corrected_images.view(batch_size,1,64,64)
-        source = source.to(self.device)
+        source = lens_corrected_images.view(batch_size, 1, self.image_size, self.image_size)
+        source = source.to(target_device)
         
         image_feats = self.decoder1(images)
         source_feats = self.decoder1(source)

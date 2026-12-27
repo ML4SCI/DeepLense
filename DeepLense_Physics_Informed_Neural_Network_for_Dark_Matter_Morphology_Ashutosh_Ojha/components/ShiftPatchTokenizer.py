@@ -48,13 +48,14 @@ class ShiftPatchTokenizer(nn.Module):
                                translate=(delta_x, delta_y),
                                scale=1,
                                shear=0)
-        trans_image = trans_image.to(self.device)
+        trans_image = trans_image.to(self.class_embedding.device)
         return trans_image
     def get_num_patches(self):
         return self.num_patches
     
     def forward(self, image):
-        image = image.to(self.device)
+        target_device = self.class_embedding.device
+        image = image.to(target_device)
         batch = image.shape[0]
 
         if self.translation_mode == "diagonal":
@@ -84,7 +85,7 @@ class ShiftPatchTokenizer(nn.Module):
         patches = projected_embeddings.flatten(2).transpose(1, 2)
 
         # The new shape of patches is batch, num_patches, embedding_size
-        patches = patches.to(self.device)
+        patches = patches.to(target_device)
         
         # Concatenating the class embeddings
         #print(patches.shape)
