@@ -169,10 +169,68 @@ class ArcMLP(nn.Module):
         return self.net(x)
 
 
+def stratified_max_samples(
+    samples: list[tuple[Path, int]],
+    max_samples: int,
+    seed: int = 0,
+) -> list[tuple[Path, int]]:
+    """Pick a deterministic subset of ``samples`` that keeps every class represented.
+
+    ``samples`` is a list of ``(path, class_index)`` pairs, usually grouped by
+    class. A plain prefix slice would therefore keep only the first class or
+    two. Instead, each class is given a share of ``max_samples`` proportional
+    to its size (largest-remainder rounding), and the samples kept from each
+    class are chosen with a seeded shuffle so the result does not depend on
+    file order.
+
+    When ``max_samples`` is smaller than the number of classes, the classes
+    with the largest shares are kept first (ties broken by class index), one
+    sample each, so the subset is still spread across distinct classes.
+    """
+    if max_samples < 0:
+        raise ValueError(f'max_samples must be non-negative, got {max_samples}')
+    if max_samples >= len(samples):
+        return list(samples)
+
+    by_class: dict[int, list[tuple[Path, int]]] = {}
+    for sample in samples:
+        by_class.setdefault(sample[1], []).append(sample)
+    classes = sorted(by_class)
+    total = len(samples)
+
+    exact = {c: max_samples * len(by_class[c]) / total for c in classes}
+    quota = {c: min(int(exact[c]), len(by_class[c])) for c in classes}
+    leftover = max_samples - sum(quota.values())
+    by_remainder = sorted(classes, key=lambda c: (-(exact[c] - int(exact[c])), c))
+    while leftover > 0:
+        progressed = False
+        for c in by_remainder:
+            if leftover == 0:
+                break
+            if quota[c] < len(by_class[c]):
+                quota[c] += 1
+                leftover -= 1
+                progressed = True
+        if not progressed:
+            break
+
+    rng = np.random.default_rng(seed)
+    chosen: list[tuple[Path, int]] = []
+    for c in classes:
+        members = by_class[c]
+        k = quota[c]
+        if k >= len(members):
+            chosen.extend(members)
+        elif k > 0:
+            picked = sorted(rng.permutation(len(members))[:k].tolist())
+            chosen.extend(members[i] for i in picked)
+    return chosen
+
+
 def build_dataloaders(root: str, batch_size: int, num_workers: int, max_samples: int | None = None):
     train_dataset = ArcFeatureDataset(root=root, split='train')
     if max_samples is not None:
-        train_dataset.samples = train_dataset.samples[:max_samples]
+        train_dataset.samples = stratified_max_samples(train_dataset.samples, max_samples)
 
     val_dataset = ArcFeatureDataset(
         root=root,
@@ -180,7 +238,7 @@ def build_dataloaders(root: str, batch_size: int, num_workers: int, max_samples:
         class_to_idx=train_dataset.class_to_idx,
     )
     if max_samples is not None:
-        val_dataset.samples = val_dataset.samples[:max_samples]
+        val_dataset.samples = stratified_max_samples(val_dataset.samples, max_samples)
 
     train_loader = DataLoader(
         train_dataset,
