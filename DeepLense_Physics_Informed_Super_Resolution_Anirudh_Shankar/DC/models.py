@@ -84,7 +84,8 @@ class SersicProfiler(torch.nn.Module):
         x_center_LR, y_center_LR = self.origin_shift(x_center_LR, x/2)*resolution, self.origin_shift(y_center_LR, y/2)*resolution
 
         S_lens = self.sersic_law(theta_x_source.reshape(1,-1).repeat(B,1), theta_y_source.reshape(1,-1).repeat(B,1), x_center_LR.view(B,-1), y_center_LR.view(B,-1), R_sersic) #no gradient
-        S_lens = (S_lens - torch.min(S_lens, dim=-1)[0].view(B,1))/(torch.max(S_lens, dim=-1)[0].view(B,1)-torch.min(S_lens, dim=-1)[0].view(B,1))
+        # min-max scaling; clamping (max - min) keeps constant rows finite (-> 0) instead of 0/0 = NaN
+        S_lens = (S_lens - torch.min(S_lens, dim=-1)[0].view(B,1))/(torch.max(S_lens, dim=-1)[0].view(B,1)-torch.min(S_lens, dim=-1)[0].view(B,1)).clamp_min(torch.finfo(S_lens.dtype).eps)
         return S_lens
 
     def create_lensing(self, LR, alpha_r, alpha_r_interpolated, resolution, resolution_, magnification, R_sersic = None):
@@ -143,11 +144,12 @@ class SersicProfiler(torch.nn.Module):
         I_lens = self.sersic_law(beta_x_source.view(B,-1), beta_y_source.view(B,-1), x_center_LR.view(B,1), y_center_LR.view(B,1), R_sersic) #gradient flow
         S_lens = self.sersic_law(theta_x_source.reshape(1,-1).repeat(B,1), theta_y_source.reshape(1,-1).repeat(B,1), x_center_LR.view(B,-1), y_center_LR.view(B,-1), R_sersic) #no gradient
 
-        I_lens_LR = (I_lens_LR - torch.min(I_lens_LR, dim=-1)[0].view(B,1))/(torch.max(I_lens_LR, dim=-1)[0].view(B,1)-torch.min(I_lens_LR, dim=-1)[0].view(B,1))
-        S_lens = (S_lens - torch.min(S_lens, dim=-1)[0].view(B,1))/(torch.max(S_lens, dim=-1)[0].view(B,1)-torch.min(S_lens, dim=-1)[0].view(B,1))
-        I_lens = (I_lens - torch.min(I_lens, dim=-1)[0].view(B,1))/(torch.max(I_lens, dim=-1)[0].view(B,1)-torch.min(I_lens, dim=-1)[0].view(B,1))
+        # min-max scaling; clamping (max - min) keeps constant rows finite (-> 0) instead of 0/0 = NaN
+        I_lens_LR = (I_lens_LR - torch.min(I_lens_LR, dim=-1)[0].view(B,1))/(torch.max(I_lens_LR, dim=-1)[0].view(B,1)-torch.min(I_lens_LR, dim=-1)[0].view(B,1)).clamp_min(torch.finfo(I_lens_LR.dtype).eps)
+        S_lens = (S_lens - torch.min(S_lens, dim=-1)[0].view(B,1))/(torch.max(S_lens, dim=-1)[0].view(B,1)-torch.min(S_lens, dim=-1)[0].view(B,1)).clamp_min(torch.finfo(S_lens.dtype).eps)
+        I_lens = (I_lens - torch.min(I_lens, dim=-1)[0].view(B,1))/(torch.max(I_lens, dim=-1)[0].view(B,1)-torch.min(I_lens, dim=-1)[0].view(B,1)).clamp_min(torch.finfo(I_lens.dtype).eps)
         source_profile_regenerated = source_profile_regenerated.view(B,-1)
-        source_profile_regenerated = (source_profile_regenerated - torch.min(source_profile_regenerated, dim=-1)[0].view(B,1))/(torch.max(source_profile_regenerated, dim=-1)[0].view(B,1)-torch.min(source_profile_regenerated, dim=-1)[0].view(B,1))
+        source_profile_regenerated = (source_profile_regenerated - torch.min(source_profile_regenerated, dim=-1)[0].view(B,1))/(torch.max(source_profile_regenerated, dim=-1)[0].view(B,1)-torch.min(source_profile_regenerated, dim=-1)[0].view(B,1)).clamp_min(torch.finfo(source_profile_regenerated.dtype).eps)
 
 
         I_lens_LR = I_lens_LR.view(B,1,x,y)
@@ -214,10 +216,32 @@ class SersicProfiler(torch.nn.Module):
             amp, n_sersic, R_sersic = self.sersic_args
         else:
             amp, n_sersic = self.sersic_args[:2]
+
+        # Promote half-precision (float16/bfloat16) inputs to float32 (work_dtype) so subnormal
+        # thresholds, R_sersic clamping, and intermediate radial derivatives stay representable.
+        tensor_args = [t for t in (x, y, x_center, y_center, R_sersic, amp, n_sersic) if torch.is_tensor(t)]
+        out_dtype = tensor_args[0].dtype if tensor_args else None
+        for t in tensor_args[1:]:
+            out_dtype = torch.promote_types(out_dtype, t.dtype)
+        work_dtype = torch.promote_types(out_dtype, torch.float32) if out_dtype is not None else torch.float32
+        if tensor_args and any(t.dtype != work_dtype for t in tensor_args):
+            x, y, x_center, y_center, R_sersic, amp, n_sersic = (
+                t.to(work_dtype) if torch.is_tensor(t) and t.dtype != work_dtype else t
+                for t in (x, y, x_center, y_center, R_sersic, amp, n_sersic)
+            )
+
         b_n = 1.999*n_sersic-0.327
-        R = torch.sqrt(torch.pow(x-x_center,2)+torch.pow(y-y_center,2))
-        I = amp*torch.pow(torch.e,-b_n*(torch.pow(R/R_sersic,1/n_sersic)-1))
-        return I
+        r_sq = torch.pow(x-x_center,2)+torch.pow(y-y_center,2)
+        # Double-where origin guard preserves the exact forward center value I(0) = amp * exp(b_n)
+        # while avoiding 0/0 in sqrt backward and inf * 0 in pow backward for n > 1.
+        at_origin = r_sq <= torch.finfo(work_dtype).tiny
+        safe_r_sq = torch.where(at_origin, torch.ones_like(r_sq), r_sq)
+        R_safe = torch.sqrt(safe_r_sq)
+        # R_sersic is a divisor: floor it so R_safe / R_sersic_safe cannot divide by zero or overflow
+        R_sersic_safe = R_sersic.clamp_min(1e-12) if torch.is_tensor(R_sersic) else max(R_sersic, 1e-12)
+        radial_term = torch.where(at_origin, torch.zeros_like(R_safe), torch.pow(R_safe/R_sersic_safe, 1.0/n_sersic))
+        I = amp*torch.exp(-b_n*(radial_term-1.0))
+        return I.to(out_dtype) if out_dtype is not None and out_dtype.is_floating_point and I.dtype != out_dtype else I
     
     def forward(self, alpha, LR, R_sersic = None):
         """
