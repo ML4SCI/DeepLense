@@ -28,7 +28,7 @@ def main(path_to_images,path_to_weights,output_dir,mmap_mode, image_dtype, image
 
     images = images.reshape(-1,1, *image_shape)
     # Define transforms
-    resize_transf =  transforms.Resize(images_num)
+    resize_transf =  transforms.Resize(image_shape)
     # Create dataloader
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     # Create model
@@ -59,7 +59,7 @@ if __name__ == '__main__':
     
     parser = argparse.ArgumentParser(description='Predict density masses for the dataset by using trained resnet101.')
 
-    parser.add_argument('--image_shape', nargs='+', required=True,
+    parser.add_argument('--image_shape', nargs='+', required=True, type=int,
                         help='Shape of a single image from the dataset.')
     parser.add_argument('--image_dtype', required=True, default='uint16',
                         help='Dtype of a signel image from the dataset.')
