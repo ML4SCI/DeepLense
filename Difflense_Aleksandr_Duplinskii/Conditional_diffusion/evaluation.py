@@ -27,14 +27,15 @@ def _ssim_components(x, y, window, K=(0.01, 0.03)):
     mu_y = F.conv2d(y, w, padding=pad, groups=y.size(1))
     mu_x2, mu_y2, mu_xy = mu_x * mu_x, mu_y * mu_y, mu_x * mu_y
 
-    sigma_x2 = F.conv2d(x * x, w, padding=pad, groups=x.size(1)) - mu_x2
-    sigma_y2 = F.conv2d(y * y, w, padding=pad, groups=y.size(1)) - mu_y2
+    sigma_x2 = torch.clamp(F.conv2d(x * x, w, padding=pad, groups=x.size(1)) - mu_x2, min=0.0)
+    sigma_y2 = torch.clamp(F.conv2d(y * y, w, padding=pad, groups=y.size(1)) - mu_y2, min=0.0)
     sigma_xy = F.conv2d(x * y, w, padding=pad, groups=x.size(1)) - mu_xy
 
     # Luminance, contrast, structure terms
+    sigma_xy_denom = torch.sqrt(sigma_x2) * torch.sqrt(sigma_y2)
     l = (2 * mu_xy + C1) / (mu_x2 + mu_y2 + C1)
-    c = (2 * torch.sqrt(torch.clamp(sigma_x2, min=0)) * torch.sqrt(torch.clamp(sigma_y2, min=0)) + C2) /         (sigma_x2 + sigma_y2 + C2)
-    s = (sigma_xy + C2 / 2) / (torch.sqrt(torch.clamp(sigma_x2, min=0)) * torch.sqrt(torch.clamp(sigma_y2, min=0)) + C2 / 2 + 1e-12)
+    c = (2 * sigma_xy_denom + C2) / (sigma_x2 + sigma_y2 + C2)
+    s = (sigma_xy + C2 / 2) / (sigma_xy_denom + C2 / 2 + 1e-12)
     return l, c, s  # each [B,1,H,W]
 
 @torch.no_grad()
@@ -48,8 +49,23 @@ def ssim_torch(pred: torch.Tensor, target: torch.Tensor, window_size: int = 11, 
 @torch.no_grad()
 def msssim_torch(pred: torch.Tensor, target: torch.Tensor, window_size: int = 11, sigma: float = 1.5, levels: int = 5) -> torch.Tensor:
     """Multi-scale SSIM (Wang et al. 2003) with standard weights for 5 levels."""
-    weights = torch.tensor([0.0448, 0.2856, 0.3001, 0.2363, 0.1333], device=pred.device, dtype=pred.dtype)
-    weights = weights[:levels]
+    if pred.ndim != 4 or target.ndim != 4:
+        raise ValueError(f"Expected 4D tensors [B, C, H, W], got shapes {tuple(pred.shape)} and {tuple(target.shape)}.")
+    if pred.shape != target.shape:
+        raise ValueError(f"Expected pred and target to have matching shape, got {tuple(pred.shape)} and {tuple(target.shape)}.")
+
+    base_weights = [0.0448, 0.2856, 0.3001, 0.2363, 0.1333]
+    if not 1 <= levels <= len(base_weights):
+        raise ValueError(f"levels must be between 1 and {len(base_weights)}, got {levels}.")
+
+    min_spatial = 2 ** (levels - 1)
+    if pred.shape[-2] < min_spatial or pred.shape[-1] < min_spatial:
+        raise ValueError(
+            f"Input spatial dimensions {tuple(pred.shape[-2:])} are too small for levels={levels} "
+            f"(minimum {min_spatial}x{min_spatial})."
+        )
+
+    weights = torch.tensor(base_weights[:levels], device=pred.device, dtype=pred.dtype)
     window = _gaussian_window(window_size, sigma, device=pred.device, dtype=pred.dtype)
 
     mcs = []
@@ -65,6 +81,9 @@ def msssim_torch(pred: torch.Tensor, target: torch.Tensor, window_size: int = 11
 
     mcs = torch.stack([mc.mean(dim=[1,2,3]) for mc in mcs], dim=1) if len(mcs) else torch.ones(pred.size(0), 0, device=pred.device, dtype=pred.dtype)
     s_l = ms_ssim_map.mean(dim=[1,2,3])  # [B]
+    # Clamp negative contrast*structure / SSIM averages before fractional exponentiation to prevent NaNs.
+    mcs = torch.clamp(mcs, min=0.0)
+    s_l = torch.clamp(s_l, min=0.0)
     if mcs.numel() > 0:
         out = torch.prod(mcs ** weights[:-1], dim=1) * (s_l ** weights[-1])
     else:
