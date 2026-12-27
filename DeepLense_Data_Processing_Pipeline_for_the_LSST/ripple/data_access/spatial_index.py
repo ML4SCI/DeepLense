@@ -31,6 +31,69 @@ class SpatialIndexType(Enum):
     HASH = "hash"
 
 
+def _deduplicate_regions(regions: List['SpatialRegion']) -> List['SpatialRegion']:
+    """Deduplicate SpatialRegion instances while preserving insertion order."""
+    seen_ids: Set[int] = set()
+    unique: List['SpatialRegion'] = []
+    for region in regions:
+        region_id = id(region)
+        if region_id not in seen_ids:
+            seen_ids.add(region_id)
+            unique.append(region)
+    return unique
+
+
+def _ra_wrapped_bounds(ra: float, dec: float, radius: float) -> List['SpatialBounds']:
+    """Build search bounding box(es), splitting across the RA=0/360 boundary if needed."""
+    min_dec = max(-90.0, dec - radius)
+    max_dec = min(90.0, dec + radius)
+    cos_dec = max(math.cos(math.radians(dec)), 1e-6)
+    ra_radius = radius / cos_dec
+    if ra_radius >= 180.0:
+        return [SpatialBounds(0.0, 360.0, min_dec, max_dec)]
+
+    min_ra = ra - ra_radius
+    max_ra = ra + ra_radius
+    if min_ra < 0.0:
+        return [
+            SpatialBounds(0.0, max_ra, min_dec, max_dec),
+            SpatialBounds(360.0 + min_ra, 360.0, min_dec, max_dec),
+        ]
+    if max_ra > 360.0:
+        return [
+            SpatialBounds(min_ra, 360.0, min_dec, max_dec),
+            SpatialBounds(0.0, max_ra - 360.0, min_dec, max_dec),
+        ]
+    return [SpatialBounds(min_ra, max_ra, min_dec, max_dec)]
+
+
+def _angular_distance_deg(ra1: float, dec1: float, ra2: float, dec2: float) -> float:
+    """Compute approximate angular distance in degrees with RA 0/360 wrap-around."""
+    delta_ra = abs(ra1 - ra2) % 360.0
+    if delta_ra > 180.0:
+        delta_ra = 360.0 - delta_ra
+    delta_ra *= max(math.cos(math.radians((dec1 + dec2) / 2.0)), 1e-6)
+    delta_dec = abs(dec1 - dec2)
+    return math.hypot(delta_ra, delta_dec)
+
+
+def _query_radius_with_bounds(
+    query_region_fn, ra: float, dec: float, radius: float
+) -> List['SpatialRegion']:
+    """Collect unique regions within radius, accounting for RA 0/360 wrap-around."""
+    if radius < 0:
+        return []
+    candidates: List['SpatialRegion'] = []
+    for bounds in _ra_wrapped_bounds(ra, dec, radius):
+        candidates.extend(query_region_fn(bounds))
+    candidates = _deduplicate_regions(candidates)
+    return [
+        region
+        for region in candidates
+        if _angular_distance_deg(ra, dec, *region.center()) <= radius
+    ]
+
+
 @dataclass
 class SpatialBounds:
     """Represents spatial bounds of a region."""
@@ -83,23 +146,25 @@ class GridSpatialIndex:
         grid_size : float
             Size of each grid cell in degrees
         """
+        if grid_size <= 0:
+            raise ValueError(f"grid_size must be positive, got {grid_size}")
         self.grid_size = grid_size
         self.grid: Dict[Tuple[int, int], List[SpatialRegion]] = defaultdict(list)
         self.region_count = 0
         self.logger = logging.getLogger(f"{__name__}.{self.__class__.__name__}")
     
     def _get_grid_key(self, ra: float, dec: float) -> Tuple[int, int]:
-        """Get grid key for given coordinates."""
-        grid_ra = int(ra / self.grid_size)
-        grid_dec = int(dec / self.grid_size)
+        """Get grid key for given coordinates using floor division."""
+        grid_ra = math.floor(ra / self.grid_size)
+        grid_dec = math.floor(dec / self.grid_size)
         return (grid_ra, grid_dec)
     
     def _get_grid_keys_for_bounds(self, bounds: SpatialBounds) -> List[Tuple[int, int]]:
         """Get all grid keys that overlap with given bounds."""
-        min_grid_ra = int(bounds.min_ra / self.grid_size)
-        max_grid_ra = int(bounds.max_ra / self.grid_size)
-        min_grid_dec = int(bounds.min_dec / self.grid_size)
-        max_grid_dec = int(bounds.max_dec / self.grid_size)
+        min_grid_ra = math.floor(bounds.min_ra / self.grid_size)
+        max_grid_ra = math.floor(bounds.max_ra / self.grid_size)
+        min_grid_dec = math.floor(bounds.min_dec / self.grid_size)
+        max_grid_dec = math.floor(bounds.max_dec / self.grid_size)
         
         keys = []
         for grid_ra in range(min_grid_ra, max_grid_ra + 1):
@@ -146,18 +211,14 @@ class GridSpatialIndex:
         try:
             grid_keys = self._get_grid_keys_for_bounds(bounds)
             
-            # Collect all candidate regions
-            candidates = set()
+            # Collect unique candidate regions across overlapping grid cells
+            candidates: List[SpatialRegion] = []
             for key in grid_keys:
-                candidates.update(self.grid.get(key, []))
+                candidates.extend(self.grid.get(key, []))
+            candidates = _deduplicate_regions(candidates)
             
             # Filter to regions that actually overlap
-            results = []
-            for region in candidates:
-                if region.bounds.overlaps(bounds):
-                    results.append(region)
-            
-            return results
+            return [region for region in candidates if region.bounds.overlaps(bounds)]
             
         except Exception as e:
             self.logger.error(f"Failed to query region: {e}")
@@ -166,34 +227,7 @@ class GridSpatialIndex:
     def query_radius(self, ra: float, dec: float, radius: float) -> List[SpatialRegion]:
         """Query regions within a radius (in degrees) of a point."""
         try:
-            # Create bounds for the circular region (approximate)
-            bounds = SpatialBounds(
-                min_ra=ra - radius,
-                max_ra=ra + radius,
-                min_dec=dec - radius,
-                max_dec=dec + radius
-            )
-            
-            # Get candidate regions
-            candidates = self.query_region(bounds)
-            
-            # Filter by actual distance
-            results = []
-            for region in candidates:
-                region_ra, region_dec = region.center()
-                
-                # Calculate angular distance (simplified)
-                delta_ra = abs(region_ra - ra)
-                delta_dec = abs(region_dec - dec)
-                
-                # Approximate distance
-                distance = math.sqrt(delta_ra**2 + delta_dec**2)
-                
-                if distance <= radius:
-                    results.append(region)
-            
-            return results
-            
+            return _query_radius_with_bounds(self.query_region, ra, dec, radius)
         except Exception as e:
             self.logger.error(f"Failed to query radius around ({ra}, {dec}): {e}")
             return []
@@ -329,7 +363,7 @@ class QuadTreeSpatialIndex:
     def query_point(self, ra: float, dec: float) -> List[SpatialRegion]:
         """Query regions that contain a given point."""
         try:
-            return self.root.query_point(ra, dec)
+            return _deduplicate_regions(self.root.query_point(ra, dec))
         except Exception as e:
             self.logger.error(f"Failed to query point ({ra}, {dec}): {e}")
             return []
@@ -337,7 +371,7 @@ class QuadTreeSpatialIndex:
     def query_region(self, bounds: SpatialBounds) -> List[SpatialRegion]:
         """Query regions that overlap with given bounds."""
         try:
-            return self.root.query_region(bounds)
+            return _deduplicate_regions(self.root.query_region(bounds))
         except Exception as e:
             self.logger.error(f"Failed to query region: {e}")
             return []
@@ -345,28 +379,7 @@ class QuadTreeSpatialIndex:
     def query_radius(self, ra: float, dec: float, radius: float) -> List[SpatialRegion]:
         """Query regions within a radius of a point."""
         try:
-            bounds = SpatialBounds(
-                min_ra=ra - radius,
-                max_ra=ra + radius,
-                min_dec=dec - radius,
-                max_dec=dec + radius
-            )
-            
-            candidates = self.query_region(bounds)
-            
-            # Filter by actual distance
-            results = []
-            for region in candidates:
-                region_ra, region_dec = region.center()
-                delta_ra = abs(region_ra - ra)
-                delta_dec = abs(region_dec - dec)
-                distance = math.sqrt(delta_ra**2 + delta_dec**2)
-                
-                if distance <= radius:
-                    results.append(region)
-            
-            return results
-            
+            return _query_radius_with_bounds(self.query_region, ra, dec, radius)
         except Exception as e:
             self.logger.error(f"Failed to query radius around ({ra}, {dec}): {e}")
             return []
