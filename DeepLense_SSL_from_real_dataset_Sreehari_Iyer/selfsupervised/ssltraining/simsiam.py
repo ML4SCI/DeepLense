@@ -165,7 +165,7 @@ class TrainSIMSIAM(TrainSSL):
     def forward_student(self, img, *args, **kwargs):
         e0 = self.student(x=img[0], return_backbone_feat=False)
         e1 = self.student(x=img[1], return_backbone_feat=False)
-        p0, p1 = self.predictor(e0).detach(), self.predictor(e1).detach()
+        p0, p1 = self.predictor(e0), self.predictor(e1)
         return (e0, e1), (p0, p1)
 
     def set_lr_and_wd(self, current_step):
@@ -179,8 +179,11 @@ class TrainSIMSIAM(TrainSSL):
         encoder_outputs, predictor_outputs = student_output
         e0, e1 = encoder_outputs
         p0, p1 = predictor_outputs
-        # print(len(p1), p1[0].shape)
-        return -(self.criterion(e0, p1).mean() + self.criterion(e1, p0).mean()) * 0.5
+        # Apply stop-gradient to target encoder projections while updating predictor.
+        return -(
+            self.criterion(p0, e1.detach()).mean()
+            + self.criterion(p1, e0.detach()).mean()
+        ) * 0.5
 
 
     def process_grads_before_step(self, epoch, *args, **kwargs): 

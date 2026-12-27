@@ -14,7 +14,7 @@ def set_seed(seed: int = SEED, device: str = "cuda") -> None:
     np.random.seed(seed)
     os.environ['PYTHONHASHSEED'] = str(seed)
     random.seed(seed)
-    if device == "cuda":
+    if str(device).startswith("cuda") and torch.cuda.is_available():
         torch.cuda.set_device(0)
         torch.cuda.manual_seed(seed)
         torch.cuda.manual_seed_all(seed)

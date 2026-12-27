@@ -21,43 +21,49 @@ def knn_accuracy(
     train_X = []
     train_y = []
     
-    with torch.no_grad():
-        for data in train_dataloader:
-            X, y = None, None
-            if masked_loader:
-                X, y, _ = data
-            else:
-                X, y, _ = data
-            feat = None
-            if return_all_tokens:
-                feat = model(X.to(device, non_blocking=True))[:, 0]
-            else:
-                feat = model(X.to(device, non_blocking=True))
-            feat = F.normalize(feat, dim=1)
-            train_X.append(feat)
-            train_y.append(y.to(device, non_blocking=True))
-        
-        train_X = torch.cat(train_X, dim=0).t().contiguous()
-        train_y = torch.cat(train_y, dim=0).contiguous()
-
-        for data in test_dataloader:
-            X, y = None, None
-            if masked_loader:
-                X, y, _ = data
-            else:
-                X, y, _ = data
-            X, y = X.to(device, non_blocking=True), y.to(device, non_blocking=True)
-            feat = None
-            if return_all_tokens:
-                feat = model(X)[:, 0]
-            else:
-                feat = model(X)
-            feat = F.normalize(feat, dim=1)
-            pred_labels = knn_predict(feat, train_X, train_y, classes, knn_k, knn_t)
-            count += X.size(0)
-            top1 += (pred_labels[:, 0] == y).float().sum().item()
-            top5 += (pred_labels[:, :5] == y.unsqueeze(1)).any(dim=1).float().sum().item()
+    was_training = model.training
+    model.eval()
+    try:
+        with torch.no_grad():
+            for data in train_dataloader:
+                X, y = None, None
+                if masked_loader:
+                    X, y, _ = data
+                else:
+                    X, y, _ = data
+                feat = None
+                if return_all_tokens:
+                    feat = model(X.to(device, non_blocking=True))[:, 0]
+                else:
+                    feat = model(X.to(device, non_blocking=True))
+                feat = F.normalize(feat, dim=1)
+                train_X.append(feat)
+                train_y.append(y.to(device, non_blocking=True))
             
+            train_X = torch.cat(train_X, dim=0).t().contiguous()
+            train_y = torch.cat(train_y, dim=0).contiguous()
+
+            for data in test_dataloader:
+                X, y = None, None
+                if masked_loader:
+                    X, y, _ = data
+                else:
+                    X, y, _ = data
+                X, y = X.to(device, non_blocking=True), y.to(device, non_blocking=True)
+                feat = None
+                if return_all_tokens:
+                    feat = model(X)[:, 0]
+                else:
+                    feat = model(X)
+                feat = F.normalize(feat, dim=1)
+                pred_labels = knn_predict(feat, train_X, train_y, classes, knn_k, knn_t)
+                count += X.size(0)
+                top1 += (pred_labels[:, 0] == y).float().sum().item()
+                top5 += (pred_labels[:, :5] == y.unsqueeze(1)).any(dim=1).float().sum().item()
+    finally:
+        if was_training:
+            model.train()
+
     return ((top1 / count) * 100), ((top5 / count) * 100) 
     
     
