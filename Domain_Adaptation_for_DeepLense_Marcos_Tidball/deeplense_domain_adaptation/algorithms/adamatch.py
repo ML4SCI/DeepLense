@@ -74,7 +74,9 @@ class Adamatch(Supervised):
         cyclic_scheduler = hyperparams['cyclic_scheduler']
         tau = hyperparams['tau']
         
-        iters = max(len(source_dataloader_weak), len(source_dataloader_strong), len(target_dataloader_weak), len(target_dataloader_strong))
+        iters = min(len(source_dataloader_weak), len(source_dataloader_strong), len(target_dataloader_weak), len(target_dataloader_strong))
+        if iters == 0:
+            raise ValueError("All dataloaders must be non-empty.")
 
         # mu related stuff
         steps_per_epoch = iters
@@ -88,7 +90,7 @@ class Adamatch(Supervised):
 
         # early stopping variables
         start_epoch = 0
-        best_acc = 0.0
+        best_acc = -1.0
         patience = 15
         bad_epochs = 0
 
@@ -150,7 +152,7 @@ class Adamatch(Supervised):
                 pseudolabels_target = F.softmax(logits_target_weak, 1)
 
                 ## allign target label distribtion to source label distribution
-                expectation_ratio = (1e-6 + torch.mean(pseudolabels_source)) / (1e-6 + torch.mean(pseudolabels_target))
+                expectation_ratio = (1e-6 + torch.mean(pseudolabels_source, dim=0)) / (1e-6 + torch.mean(pseudolabels_target, dim=0))
                 final_pseudolabels = F.normalize((pseudolabels_target * expectation_ratio), p=2, dim=1) # L2 normalization
 
                 # perform relative confidence thresholding
@@ -216,7 +218,7 @@ class Adamatch(Supervised):
                 print(f"reached {bad_epochs} bad epochs, stopping training with best val accuracy of {best_acc}!")
                 break
 
-        best = torch.load(save_path)
+        best = torch.load(save_path, map_location=self.device)
         self.encoder.load_state_dict(best['encoder_weights'])
         self.classifier.load_state_dict(best['classifier_weights'])
         

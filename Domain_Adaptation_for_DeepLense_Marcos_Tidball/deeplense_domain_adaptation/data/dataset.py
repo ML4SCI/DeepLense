@@ -24,6 +24,10 @@ class NumpyDataset(Dataset):
 
         self.data = np.load(data_path, mmap_mode='r')
         self.labels = np.load(labels_path, mmap_mode='r')
+        if len(self.data) != len(self.labels):
+            raise ValueError(
+                f"Length mismatch between data ({len(self.data)}) and labels ({len(self.labels)})."
+            )
 
         self.transform = transform
         self.three_channels = three_channels
@@ -32,16 +36,18 @@ class NumpyDataset(Dataset):
         return len(self.data)
 
     def __getitem__(self, idx):
-        data = self.data[idx]
+        data = np.array(self.data[idx], dtype=np.float32, copy=True)
         if self.three_channels:
             data = np.tile(data, (3, 1, 1)) # copies 2d array to the other 3 channels
-        
-        data = data.astype(np.float32)
-        data = self.transform(torch.from_numpy(data))
 
-        label = torch.tensor(self.labels[idx], dtype=torch.long)
+        data_tensor = torch.from_numpy(data)
+        if self.transform is not None:
+            data_tensor = self.transform(data_tensor)
 
-        return data, label
+        label_val = np.asarray(self.labels[idx]).squeeze()
+        label = torch.tensor(label_val, dtype=torch.long)
+
+        return data_tensor, label
 
 def get_dataloader(data_path, labels_path, augmentations, bs=100, three_channels=False, num_workers=2, shuffle=False):
     """

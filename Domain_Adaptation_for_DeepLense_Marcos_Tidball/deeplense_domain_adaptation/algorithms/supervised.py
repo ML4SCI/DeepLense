@@ -54,6 +54,8 @@ class Supervised(object):
         """
         
         # configure hyperparameters
+        if len(dataloader) == 0:
+            raise ValueError("dataloader must not be empty.")
         criterion = nn.CrossEntropyLoss()
         lr = hyperparams['learning_rate']
         wd = hyperparams['weight_decay']
@@ -66,7 +68,7 @@ class Supervised(object):
 
         # early stopping variables
         start_epoch = 0
-        best_acc = 0.0
+        best_acc = -1.0
         patience = 15
         bad_epochs = 0
 
@@ -128,7 +130,7 @@ class Supervised(object):
                 print(f"reached {bad_epochs} bad epochs, stopping training with best val accuracy of {best_acc}!")
                 break
 
-        best = torch.load(save_path)
+        best = torch.load(save_path, map_location=self.device)
         self.encoder.load_state_dict(best['encoder_weights'])
         self.classifier.load_state_dict(best['classifier_weights'])
         
@@ -180,6 +182,8 @@ class Supervised(object):
                 outputs_list.append(outputs_numpy)
                 preds_list.append(preds)
 
+            if not labels_list:
+                raise ValueError("dataloader must not be empty.")
             labels_list = np.concatenate(labels_list)
             outputs_list = np.concatenate(outputs_list)
             preds_list = np.concatenate(preds_list)
@@ -256,9 +260,8 @@ class Supervised(object):
 
         # plot roc
         ## one hot encode data
-        onehot = np.zeros((labels_list.size, labels_list.max()+1))
-        onehot[np.arange(labels_list.size),labels_list] = 1
-        onehot = onehot.astype('int')
+        onehot = np.zeros((labels_list.size, n_classes), dtype=int)
+        onehot[np.arange(labels_list.size), labels_list] = 1
 
         fpr = dict()
         tpr = dict()
@@ -289,8 +292,8 @@ class Supervised(object):
         plt.plot([0, 1], [0, 1], color='black', linestyle='--')
 
         c = ['blue', 'green', 'orange']
-        for i in range(3):
-            plt.plot(fpr[i], tpr[i], label=f"AUC class {i} = {roc_auc[i]:.4f}", color=c[i])
+        for i in range(n_classes):
+            plt.plot(fpr[i], tpr[i], label=f"AUC class {i} = {roc_auc[i]:.4f}", color=c[i % len(c)])
 
         plt.plot(fpr["macro"], tpr["macro"], label=f"macro-average AUC = {roc_auc['macro']:.4f}", color='deeppink', linewidth=2)
             
