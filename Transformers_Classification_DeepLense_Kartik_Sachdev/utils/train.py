@@ -4,7 +4,10 @@ import copy
 import torch
 from tqdm import tqdm
 from typing import *
-import wandb
+try:
+    import wandb
+except ImportError:
+    wandb = None
 import torch.nn as nn
 from torch.nn.functional import normalize
 from utils.scheduler import cosine_schedule
@@ -59,6 +62,8 @@ def train(
     >>>     config=train_config,
     >>>     dataset_name=dataset_name)
     """
+    if wandb is None:
+        raise ImportError("wandb is required for train().")
     wandb.init(config=config, group=dataset_name, job_type="train")  # ,mode="disabled"
     wandb.watch(model, criterion, log="all", log_freq=log_freq)
 
@@ -114,14 +119,14 @@ def train(
                 val_loss = criterion(val_output, label)
 
                 acc = (val_output.argmax(dim=1) == label).float().mean()
-                epoch_val_accuracy += acc
-                epoch_val_loss += val_loss
+                epoch_val_accuracy += acc.item()
+                epoch_val_loss += val_loss.item()
 
             epoch_val_accuracy = epoch_val_accuracy / len(valid_loader)
             epoch_val_loss = epoch_val_loss / len(valid_loader)
             all_val_loss.append(epoch_val_loss)
 
-        all_val_accuracy.append(epoch_val_accuracy.item() * 100)
+        all_val_accuracy.append(epoch_val_accuracy * 100)
         logging.debug(
             f"Epoch : {epoch+1} - LR {optimizer.param_groups[0]['lr']:.8f} - loss : {epoch_loss:.4f} - val_loss : {epoch_val_loss:.4f} - val_acc: {epoch_val_accuracy:.4f} \n"
         )
@@ -158,6 +163,7 @@ def train_contrastive_with_labels(
     best_loss = float("inf")
 
     for epoch in range(epochs):
+        model.train()
         epoch_loss = 0.0
         for batch_idx, (img1, img2, label) in enumerate(train_loader):
             img1, img2, label = img1.to(device), img2.to(device), label.to(device)
@@ -166,7 +172,7 @@ def train_contrastive_with_labels(
             output1 = model(img1)
             output2 = model(img2)
             loss = criterion(output1, output2, label)
-            epoch_loss += loss
+            epoch_loss += loss.item()
             loss.backward()
             optimizer.step()
 
@@ -175,12 +181,13 @@ def train_contrastive_with_labels(
                     f"Epoch [{epoch}/{epochs}], Batch [{batch_idx}/{len(train_loader)}], Loss: {loss.item()}"
                 )
 
-        epoch_loss = epoch_loss / len(train_loader)
+        if len(train_loader) > 0:
+            epoch_loss = epoch_loss / len(train_loader)
 
-        if epoch_loss < best_loss:
-            best_loss = epoch_loss
-            best_model = copy.deepcopy(model)
-            torch.save(best_model.state_dict(), saved_model_path)
+            if epoch_loss < best_loss:
+                best_loss = epoch_loss
+                best_model = copy.deepcopy(model)
+                torch.save(best_model.state_dict(), saved_model_path)
 
 
 def train_contrastive_pair(
@@ -197,7 +204,9 @@ def train_contrastive_pair(
 
     # Training loop
     for epoch in range(epochs):
+        model.train()
         epoch_loss = 0.0
+        num_batches = 0
         for batch_idx, (img1, img2, label) in enumerate(train_loader):
             if img1.shape[0] != batch_size:
                 continue
@@ -214,6 +223,8 @@ def train_contrastive_pair(
             output2 = model(img2)
 
             loss = criterion(output1, output2)
+            epoch_loss += loss.item()
+            num_batches += 1
             loss.backward()
             optimizer.step()
 
@@ -222,12 +233,13 @@ def train_contrastive_pair(
                     f"Epoch [{epoch}/{epochs}], Batch [{batch_idx}/{len(train_loader)}], Loss: {loss.item()}"
                 )
 
-        epoch_loss = epoch_loss / len(train_loader)
+        if num_batches > 0:
+            epoch_loss = epoch_loss / num_batches
 
-        if epoch_loss < best_loss:
-            best_loss = epoch_loss
-            best_model = copy.deepcopy(model)
-            torch.save(best_model.state_dict(), saved_model_path)
+            if epoch_loss < best_loss:
+                best_loss = epoch_loss
+                best_model = copy.deepcopy(model)
+                torch.save(best_model.state_dict(), saved_model_path)
 
 
 def train_contrastive(
@@ -243,6 +255,7 @@ def train_contrastive(
 
     # Training loop
     for epoch in range(epochs):
+        model.train()
         epoch_loss = 0.0
         for batch_idx, (img1, _, _) in enumerate(train_loader):
             img1 = img1.to(device)
@@ -254,6 +267,7 @@ def train_contrastive(
             embeddings = normalize(embeddings, dim=1)
 
             loss = criterion(embeddings)
+            epoch_loss += loss.item()
             loss.backward()
             optimizer.step()
 
@@ -262,12 +276,13 @@ def train_contrastive(
                     f"Epoch [{epoch}/{epochs}], Batch [{batch_idx}/{len(train_loader)}], Loss: {loss.item()}"
                 )
 
-        epoch_loss = epoch_loss / len(train_loader)
+        if len(train_loader) > 0:
+            epoch_loss = epoch_loss / len(train_loader)
 
-        if epoch_loss < best_loss:
-            best_loss = epoch_loss
-            best_model = copy.deepcopy(model)
-            torch.save(best_model.state_dict(), saved_model_path)
+            if epoch_loss < best_loss:
+                best_loss = epoch_loss
+                best_model = copy.deepcopy(model)
+                torch.save(best_model.state_dict(), saved_model_path)
 
 
 def train_simplistic(
@@ -286,6 +301,7 @@ def train_simplistic(
 
     # Training loop
     for epoch in range(epochs):
+        model.train()
         epoch_loss = 0.0
 
         for batch_idx, (img1, _, label) in enumerate(train_loader):
@@ -297,7 +313,7 @@ def train_simplistic(
             loss = criterion(output, label)
             loss.backward()
             optimizer.step()
-            epoch_loss += loss
+            epoch_loss += loss.item()
 
             if batch_idx % 10 == 0:
                 print(
@@ -325,14 +341,14 @@ def train_simplistic(
                 val_loss = criterion(val_output, label)
 
                 acc = (val_output.argmax(dim=1) == label).float().mean()
-                epoch_val_accuracy += acc
-                epoch_val_loss += val_loss
+                epoch_val_accuracy += acc.item()
+                epoch_val_loss += val_loss.item()
 
             epoch_val_accuracy = epoch_val_accuracy / len(valid_loader)
             epoch_val_loss = epoch_val_loss / len(valid_loader)
             all_val_loss.append(epoch_val_loss)
 
-        all_val_accuracy.append(epoch_val_accuracy.item() * 100)
+        all_val_accuracy.append(epoch_val_accuracy * 100)
 
         print(
             f"Epoch : {epoch+1} - loss : {epoch_loss:.4f} - val_loss : {epoch_val_loss:.4f} - val_acc: {epoch_val_accuracy:.4f} \n"
@@ -352,7 +368,8 @@ def train_byol(
     best_loss = float("inf")
     print("Starting Training")
     for epoch in range(epochs):
-        total_loss = 0
+        model.train()
+        total_loss = 0.0
         momentum_val = cosine_schedule(epoch, epochs, 0.996, 1)
         for batch_idx, (img1, img2, label) in enumerate(train_loader):
             x0, x1 = img1, img2
@@ -362,7 +379,7 @@ def train_byol(
             out0, out1 = model(x0, x1)
             loss = criterion(out0, out1)
 
-            total_loss += loss.detach()
+            total_loss += loss.item()
             loss.backward()
             optimizer.step()
             optimizer.zero_grad()
@@ -372,10 +389,9 @@ def train_byol(
                     f"Epoch [{epoch}/{epochs}], Batch [{batch_idx}/{len(train_loader)}], Loss: {loss.item()}"
                 )
 
-        if total_loss < best_loss:
-            best_loss = total_loss
+        avg_loss = total_loss / len(train_loader) if len(train_loader) > 0 else float("inf")
+        if avg_loss < best_loss:
+            best_loss = avg_loss
             best_model = copy.deepcopy(model)
             torch.save(best_model.state_dict(), saved_model_path)
-
-        avg_loss = total_loss / len(train_loader)
         print(f">>>>> Epoch: {epoch:>02}, Epoch Loss: {avg_loss:.5f}")

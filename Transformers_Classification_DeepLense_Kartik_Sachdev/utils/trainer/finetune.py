@@ -39,7 +39,7 @@ def finetune(
             optimizer.step()
             if scheduler is not None:
                 scheduler.step()
-            epoch_loss += loss
+            epoch_loss += loss.item()
             if ci:
                 break
 
@@ -65,8 +65,8 @@ def finetune(
                 val_loss = criterion(val_output, label)
 
                 acc = (val_output.argmax(dim=1) == label).float().mean()
-                epoch_val_accuracy += acc
-                epoch_val_loss += val_loss
+                epoch_val_accuracy += acc.item()
+                epoch_val_loss += val_loss.item()
                 if ci:
                     break
 
@@ -80,7 +80,7 @@ def finetune(
             epoch_val_loss = epoch_val_loss / len(valid_loader)
             all_val_loss.append(epoch_val_loss)
 
-        all_val_accuracy.append(epoch_val_accuracy.item() * 100)
+        all_val_accuracy.append(epoch_val_accuracy * 100)
 
         logging.debug(
             f"Epoch : {epoch+1} - loss : {epoch_loss:.4f} - val_loss : {epoch_val_loss:.4f} - val_acc: {epoch_val_accuracy:.4f} \n"
@@ -120,7 +120,7 @@ def finetune_regression(
             optimizer.step()
             if scheduler is not None:
                 scheduler.step()
-            epoch_loss += loss
+            epoch_loss += loss.item()
             if ci:
                 break
 
@@ -142,16 +142,16 @@ def finetune_regression(
                 val_output = model(data)
                 val_loss = criterion(val_output, label)
 
-                epoch_val_loss += val_loss
+                epoch_val_loss += val_loss.item()
                 if ci:
                     break
 
-            if val_loss < best_loss:
-                best_loss = val_loss
+            epoch_val_loss = epoch_val_loss / len(valid_loader)
+            if epoch_val_loss < best_loss:
+                best_loss = epoch_val_loss
                 torch.save(model.state_dict(), saved_model_path)
                 logging.debug("====== Model saved ======")
 
-            epoch_val_loss = epoch_val_loss / len(valid_loader)
             all_val_loss.append(epoch_val_loss)
 
         logging.debug(
