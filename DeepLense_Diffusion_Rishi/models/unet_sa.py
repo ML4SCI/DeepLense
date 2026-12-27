@@ -3,6 +3,20 @@ import torch.nn.functional as F
 
 from torch import nn
 
+def _sinusoidal_pos_encoding(t: torch.Tensor, channels: int) -> torch.Tensor:
+    """Compute sinusoidal timestep embeddings on the same device as ``t``."""
+    t_float = t.float()
+    if t_float.ndim == 1:
+        t_float = t_float.unsqueeze(-1)
+    inv_freq = 1.0 / (
+        10000
+        ** (torch.arange(0, channels, 2, device=t.device).float() / channels)
+    )
+    pos_enc_a = torch.sin(t_float.repeat(1, channels // 2) * inv_freq)
+    pos_enc_b = torch.cos(t_float.repeat(1, channels // 2) * inv_freq)
+    return torch.cat([pos_enc_a, pos_enc_b], dim=-1)
+
+
 class SelfAttention(nn.Module):
     def __init__(self, channels):
         super().__init__()
@@ -17,13 +31,15 @@ class SelfAttention(nn.Module):
         )
 
     def forward(self, x):
-        size = x.shape[-1]
-        x = x.view(-1, self.channels, size * size).swapaxes(1, 2)
-        x_ln = self.ln(x)
+        if x.ndim != 4:
+            raise ValueError(f"Expected 4D tensor (B, C, H, W), got shape {tuple(x.shape)}.")
+        batch_size, channels, height, width = x.shape
+        x_flat = x.reshape(batch_size, channels, height * width).swapaxes(1, 2)
+        x_ln = self.ln(x_flat)
         attention_value, _ = self.mha(x_ln, x_ln, x_ln)
-        attention_value = attention_value + x
+        attention_value = attention_value + x_flat
         attention_value = self.ff_self(attention_value) + attention_value
-        return attention_value.swapaxes(2, 1).view(-1, self.channels, size, size)
+        return attention_value.swapaxes(2, 1).reshape(batch_size, channels, height, width)
 
 class DoubleConv(nn.Module):
     def __init__(self, in_channels, out_channels, mid_channels=None, residual=False):
@@ -92,11 +108,14 @@ class Down_mass(nn.Module):
             ),
         )
 
-    def forward(self, x, t, m):
+    def forward(self, x, t, m=None):
         x = self.maxpool_conv(x)
         emb = self.emb_layer(t)[:, :, None, None].repeat(1, 1, x.shape[-2], x.shape[-1])
-        mass = self.mass_emb_layer(m)[:, :, None, None].repeat(1, 1, x.shape[-2], x.shape[-1])
-        return x + emb + mass
+        out = x + emb
+        if m is not None:
+            mass = self.mass_emb_layer(m)[:, :, None, None].repeat(1, 1, x.shape[-2], x.shape[-1])
+            out = out + mass
+        return out
 
 
 class Up(nn.Module):
@@ -152,47 +171,55 @@ class Up_mass(nn.Module):
         )
         
 
-    def forward(self, x, skip_x, t, m):
+    def forward(self, x, skip_x, t, m=None):
         x = self.up(x)
         x = torch.cat([skip_x, x], dim=1)
         x = self.conv(x)
         emb = self.emb_layer(t)[:, :, None, None].repeat(1, 1, x.shape[-2], x.shape[-1])
-        mass = self.mass_emb_layer(m)[:, :, None, None].repeat(1, 1, x.shape[-2], x.shape[-1])
-        return x + emb + mass
+        out = x + emb
+        if m is not None:
+            mass = self.mass_emb_layer(m)[:, :, None, None].repeat(1, 1, x.shape[-2], x.shape[-1])
+            out = out + mass
+        return out
 
 class UNet(nn.Module):
     def __init__(self, c_in=3, c_out=1, time_dim=128):
-    #def __init__(self, config):
         super().__init__()
-        #self.config = config
+        if hasattr(c_in, "unet"):
+            self.config = c_in
+            self.device = getattr(c_in, "device", None)
+            c_in = self.config.unet.input_channels
+            c_out = self.config.unet.output_channels
+            time_dim = getattr(self.config.unet, "time_emb", time_dim)
+        else:
+            self.config = None
+
+        for name, val in (("c_in", c_in), ("c_out", c_out), ("time_dim", time_dim)):
+            if not isinstance(val, int) or isinstance(val, bool) or val <= 0:
+                raise ValueError(f"{name} must be a positive integer, got {val!r}.")
+        if time_dim % 2 != 0:
+            raise ValueError(f"time_dim must be even for sinusoidal encoding, got {time_dim}.")
+
         self.time_dim = time_dim
         self.inc = DoubleConv(c_in, 64)
-        self.down1 = Down(64, 128)
+        self.down1 = Down(64, 128, emb_dim=time_dim)
         self.sa1 = SelfAttention(128)
-        self.down2 = Down(128, 256)
+        self.down2 = Down(128, 256, emb_dim=time_dim)
         self.sa2 = SelfAttention(256)
-        self.down3 = Down(256, 256)
+        self.down3 = Down(256, 256, emb_dim=time_dim)
         self.sa3 = SelfAttention(256)
         self.bot1 = DoubleConv(256, 256)
         self.bot3 = DoubleConv(256, 256)
-        self.up1 = Up(512, 128)
+        self.up1 = Up(512, 128, emb_dim=time_dim)
         self.sa4 = SelfAttention(128)
-        self.up2 = Up(256, 64)
+        self.up2 = Up(256, 64, emb_dim=time_dim)
         self.sa5 = SelfAttention(64)
-        self.up3 = Up(128, 64)
+        self.up3 = Up(128, 64, emb_dim=time_dim)
         self.sa6 = SelfAttention(64)
         self.outc = nn.Conv2d(64, c_out, kernel_size=1)
 
     def pos_encoding(self, t, channels):
-        # Sinusoidal embedding
-        inv_freq = 1.0 / (
-            10000
-            ** (torch.arange(0, channels, 2, device=self.config.device).float() / channels)
-        )
-        pos_enc_a = torch.sin(t.repeat(1, channels // 2) * inv_freq)
-        pos_enc_b = torch.cos(t.repeat(1, channels // 2) * inv_freq)
-        pos_enc = torch.cat([pos_enc_a, pos_enc_b], dim=-1)
-        return pos_enc
+        return _sinusoidal_pos_encoding(t, channels)
 
     def unet_forwad(self, x, t):
         #print(x.shape)
@@ -250,16 +277,9 @@ class UNet_conditional(nn.Module):
             self.label_emb = nn.Embedding(config.data.num_classes, config.unet.time_emb)
 
     def pos_encoding(self, t, channels):
-        inv_freq = 1.0 / (
-            10000
-            ** (torch.arange(0, channels, 2, device=self.device).float() / channels)
-        )
-        pos_enc_a = torch.sin(t.repeat(1, channels // 2) * inv_freq)
-        pos_enc_b = torch.cos(t.repeat(1, channels // 2) * inv_freq)
-        pos_enc = torch.cat([pos_enc_a, pos_enc_b], dim=-1)
-        return pos_enc
+        return _sinusoidal_pos_encoding(t, channels)
 
-    def forward(self, x, t, y):
+    def forward(self, x, t, y=None):
         t = t.unsqueeze(-1).type(torch.float)
         t = self.pos_encoding(t, self.time_dim)
 
@@ -316,16 +336,9 @@ class UNet_ae_conditional(nn.Module):
 
         
     def pos_encoding(self, t, channels):
-        inv_freq = 1.0 / (
-            10000
-            ** (torch.arange(0, channels, 2, device=self.device).float() / channels)
-        )
-        pos_enc_a = torch.sin(t.repeat(1, channels // 2) * inv_freq)
-        pos_enc_b = torch.cos(t.repeat(1, channels // 2) * inv_freq)
-        pos_enc = torch.cat([pos_enc_a, pos_enc_b], dim=-1)
-        return pos_enc
+        return _sinusoidal_pos_encoding(t, channels)
 
-    def forward(self, x, t, y):
+    def forward(self, x, t, y=None):
         t = t.unsqueeze(-1).type(torch.float)
         t = self.pos_encoding(t, self.time_dim)
 
@@ -385,26 +398,13 @@ class UNet_linear_conditional(nn.Module):
             self.label_emb = nn.Embedding(config.data.num_classes, config.unet.time_emb)
         
     def pos_encoding(self, t, channels):
-        inv_freq = 1.0 / (
-            10000
-            ** (torch.arange(0, channels, 2, device=self.device).float() / channels)
-        )
-        pos_enc_a = torch.sin(t.repeat(1, channels // 2) * inv_freq)
-        pos_enc_b = torch.cos(t.repeat(1, channels // 2) * inv_freq)
-        pos_enc = torch.cat([pos_enc_a, pos_enc_b], dim=-1)
-        return pos_enc
+        return _sinusoidal_pos_encoding(t, channels)
 
-    def forward(self, x, t, y):
+    def forward(self, x, t, y=None):
         t = t.unsqueeze(-1).type(torch.float)
         t = self.pos_encoding(t, self.time_dim)
         #print(t.shape)
-        if y is not None:
-            #mass_embedding = self.ae_model.encode(y)
-            #m = self.linear(y)
-            #m = y.repeat(1, self.time_dim)
-            m = self.label_emb(y)
-            #print(m.shape)
-            #t += mass_embedding
+        m = self.label_emb(y) if y is not None else None
 
         x1 = self.inc(x)
         x2 = self.down1(x1, t, m)
@@ -458,27 +458,13 @@ class UNet_mass_em_conditional(nn.Module):
         #     self.label_emb = nn.Embedding(config.data.num_classes, config.unet.time_emb)
         
     def pos_encoding(self, t, channels):
-        inv_freq = 1.0 / (
-            10000
-            ** (torch.arange(0, channels, 2, device=self.device).float() / channels)
-        )
-        pos_enc_a = torch.sin(t.repeat(1, channels // 2) * inv_freq)
-        pos_enc_b = torch.cos(t.repeat(1, channels // 2) * inv_freq)
-        pos_enc = torch.cat([pos_enc_a, pos_enc_b], dim=-1)
-        return pos_enc
+        return _sinusoidal_pos_encoding(t, channels)
 
-    def forward(self, x, t, y):
+    def forward(self, x, t, y=None):
         t = t.unsqueeze(-1).type(torch.float)
         t = self.pos_encoding(t, self.time_dim)
         #print(t.shape)
-        if y is not None:
-            #mass_embedding = self.ae_model.encode(y)
-            #m = self.linear(y)
-            m = self.pos_encoding(y, self.time_dim)
-            #m = y.repeat(1, self.time_dim)
-            #m = self.label_emb(y)
-            #print(m.shape)
-            #t += mass_embedding
+        m = self.pos_encoding(y, self.time_dim) if y is not None else None
 
         x1 = self.inc(x)
         x2 = self.down1(x1, t, m)
