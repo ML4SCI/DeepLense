@@ -444,7 +444,7 @@ class ScaleX(Transformer):
         
 class ScaleY(Transformer):    
     def __init__(self, predictor_cls, in_channels, nf,
-                 coords=scalex_grid,
+                 coords=scaley_grid,
                  ulim=(-np.log(10.), 0),                 
                  vlim=(-1, 1),
                  **kwargs):

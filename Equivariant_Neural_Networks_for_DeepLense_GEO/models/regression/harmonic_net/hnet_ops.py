@@ -54,9 +54,7 @@ def h_conv(X, W, strides=(1, 1, 1, 1), padding=0, max_order=1):
     W_ = torch.cat(W_, 3)
 
     # Convolving the constructed weights and feature map
-    W_ = W_.permute(3, 2, 0, 1)
-    W_ = W_.type(torch.cuda.FloatTensor) if torch.cuda.is_available() \
-        else W_.type(torch.FloatTensor)
+    W_ = W_.permute(3, 2, 0, 1).to(device=X.device, dtype=X.dtype)
 
     X_ = X_.permute(0, 3, 1, 2)
     Y = torch.nn.functional.conv2d(X_, W_, stride=strides, padding=padding)
@@ -130,7 +128,10 @@ def get_interpolation_weights(fs, m, n_rings=None):
     '''
 
     if n_rings is None:
-        n_rings = np.maximum(fs/2, 2)
+        n_rings = max(int(fs) // 2, 2)
+    elif int(n_rings) <= 0:
+        raise ValueError(f"n_rings must be positive, got {n_rings}")
+    n_rings = int(n_rings)
 
     # We define below radii up to n_rings-0.5 (as in Worrall et al, CVPR 2017)
     radii = np.linspace(m != 0, n_rings-0.5, n_rings)
@@ -193,22 +194,19 @@ def get_filter_weights(R_dict, fs, P=None, n_rings=None):
 
         # Arranging the two components in a manner that they can be directly
         #  multiplied with the steerable weights
-        cos_comp = torch.from_numpy(cos_comp)
-        cos_comp = cos_comp.to(
-            device="cuda" if torch.cuda.is_available() else "cpu")
-        sin_comp = torch.from_numpy(sin_comp)
-        sin_comp = sin_comp.to(
-            device="cuda" if torch.cuda.is_available() else "cpu")
+        cos_comp = torch.from_numpy(cos_comp).to(device=r.device, dtype=r.dtype)
+        sin_comp = torch.from_numpy(sin_comp).to(device=r.device, dtype=r.dtype)
 
         # Computng the projetions on the rotational basis
         r = r.view(rsh[0], rsh[1]*rsh[2])
-        ucos = torch.matmul(cos_comp, r).view(k, k, rsh[1], rsh[2]).double()
-        usin = torch.matmul(sin_comp, r).view(k, k, rsh[1], rsh[2]).double()
+        ucos = torch.matmul(cos_comp, r).view(k, k, rsh[1], rsh[2])
+        usin = torch.matmul(sin_comp, r).view(k, k, rsh[1], rsh[2])
 
         if P is not None:
             # Rotating the basis matrices
-            ucos_ = torch.cos(P[m])*ucos + torch.sin(P[m])*usin
-            usin = -torch.sin(P[m])*ucos + torch.cos(P[m])*usin
+            phase = P[m].to(device=ucos.device, dtype=ucos.dtype)
+            ucos_ = torch.cos(phase)*ucos + torch.sin(phase)*usin
+            usin = -torch.sin(phase)*ucos + torch.cos(phase)*usin
             ucos = ucos_
         W[m] = (ucos, usin)
 

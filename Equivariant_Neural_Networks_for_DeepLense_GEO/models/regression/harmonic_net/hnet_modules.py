@@ -50,10 +50,13 @@ class Conv2d(nn.Module):
         else:
             diff_order = max_order[1]-max_order[0]
             rotation_orders = range(-diff_order, diff_order+1)
+        if ring_count is None:
+            ring_count = max(int(layer_shape[0]) // 2, 2)
+        elif int(ring_count) <= 0:
+            raise ValueError(f"ring_count must be positive, got {ring_count}")
+        ring_count = int(ring_count)
         weights_dict = {}
         for order in rotation_orders:
-            if ring_count is None:
-                ring_count = np.maximum(layer_shape[0]/2, 2)
             sh = [ring_count,] + list(layer_shape[2:])
             weights_dict[order] = Conv2d.get_weights(sh, std_scale=std_scale)
         return weights_dict
@@ -76,11 +79,11 @@ class Conv2d(nn.Module):
             rotation_orders = range(-max_order, max_order+1)
         else:
             diff_order = max_order[1]-max_order[0]
-            rotation_orders = range(-diff, diff+1)
+            rotation_orders = range(-diff_order, diff_order+1)
         phase_dict = {}
         for order in rotation_orders:
-            init = np.random.rand(1, 1, inp_channel_count,
-                                  out_channel_count) * 2. * np.pi
+            init = (np.random.rand(1, 1, inp_channel_count,
+                                   out_channel_count) * 2. * np.pi).astype(np.float32)
             init = torch.from_numpy(init)
             phase = nn.Parameter(init)
             phase_dict[order] = phase

@@ -30,14 +30,7 @@ class HNet(nn.Module):
         self.sm = self.args.std_mult
         self.nr = self.args.n_rings
 
-        self.bias = torch.ones(self.ncl) * 1e-2
-        self.bias = torch.nn.Parameter(
-            self.bias.type(
-                torch.cuda.FloatTensor
-                if torch.cuda.is_available()
-                else torch.FloatTensor
-            )
-        )
+        self.bias = torch.nn.Parameter(torch.ones(self.ncl) * 1e-2)
 
         # defining convolutional layer objects
         self.conv2d_1_nf = Conv2d(
@@ -73,9 +66,9 @@ class HNet(nn.Module):
         self.nonlin5 = HNonlin(F.relu, self.order, self.nf3, eps=1e-12)
 
         # defining the batchnorm objects
-        self.bn2 = BatchNorm(2, 2, 8)
-        self.bn4 = BatchNorm(2, 2, 16)
-        self.bn6 = BatchNorm(2, 2, 32)
+        self.bn2 = BatchNorm(2, 2, self.nf)
+        self.bn4 = BatchNorm(2, 2, self.nf2)
+        self.bn6 = BatchNorm(2, 2, self.nf3)
 
     def forward(self, x: torch.FloatTensor):
         """
