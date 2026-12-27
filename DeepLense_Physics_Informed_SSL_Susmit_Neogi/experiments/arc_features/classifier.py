@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import math
+import random
+from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
@@ -169,10 +172,68 @@ class ArcMLP(nn.Module):
         return self.net(x)
 
 
+def sample_stratified(
+    samples: list[tuple[Path, int]],
+    max_samples: int | None,
+    seed: int = 42,
+) -> list[tuple[Path, int]]:
+    """Return a deterministic stratified subset of ``samples`` capped at ``max_samples``."""
+    if max_samples is None or max_samples >= len(samples):
+        return list(samples)
+    if max_samples <= 0:
+        raise ValueError(f'max_samples must be positive, got {max_samples}')
+
+    by_class: dict[int, list[tuple[Path, int]]] = defaultdict(list)
+    for sample in samples:
+        by_class[sample[1]].append(sample)
+
+    rng = random.Random(seed)
+    class_ids = sorted(by_class)
+    shuffled_by_class: dict[int, list[tuple[Path, int]]] = {}
+    for class_id in class_ids:
+        items = list(by_class[class_id])
+        rng.shuffle(items)
+        shuffled_by_class[class_id] = items
+
+    if max_samples < len(class_ids):
+        selected_classes = list(class_ids)
+        rng.shuffle(selected_classes)
+        return [shuffled_by_class[class_id][0] for class_id in selected_classes[:max_samples]]
+
+    quotas = {class_id: 1 for class_id in class_ids}
+    remaining = max_samples - len(class_ids)
+    capacities = {class_id: len(shuffled_by_class[class_id]) - 1 for class_id in class_ids}
+    total_capacity = sum(capacities.values())
+
+    if remaining > 0 and total_capacity > 0:
+        remainders: list[tuple[float, int]] = []
+        allocated = 0
+        for class_id in class_ids:
+            exact = remaining * (capacities[class_id] / total_capacity)
+            extra = min(capacities[class_id], math.floor(exact))
+            quotas[class_id] += extra
+            allocated += extra
+            remainders.append((exact - extra, class_id))
+
+        leftover = remaining - allocated
+        for _, class_id in sorted(remainders, key=lambda item: (-item[0], item[1])):
+            if leftover == 0:
+                break
+            if quotas[class_id] < len(shuffled_by_class[class_id]):
+                quotas[class_id] += 1
+                leftover -= 1
+
+    subset: list[tuple[Path, int]] = []
+    for class_id in class_ids:
+        subset.extend(shuffled_by_class[class_id][: quotas[class_id]])
+    rng.shuffle(subset)
+    return subset
+
+
 def build_dataloaders(root: str, batch_size: int, num_workers: int, max_samples: int | None = None):
     train_dataset = ArcFeatureDataset(root=root, split='train')
     if max_samples is not None:
-        train_dataset.samples = train_dataset.samples[:max_samples]
+        train_dataset.samples = sample_stratified(train_dataset.samples, max_samples)
 
     val_dataset = ArcFeatureDataset(
         root=root,
@@ -180,7 +241,7 @@ def build_dataloaders(root: str, batch_size: int, num_workers: int, max_samples:
         class_to_idx=train_dataset.class_to_idx,
     )
     if max_samples is not None:
-        val_dataset.samples = val_dataset.samples[:max_samples]
+        val_dataset.samples = sample_stratified(val_dataset.samples, max_samples)
 
     train_loader = DataLoader(
         train_dataset,
