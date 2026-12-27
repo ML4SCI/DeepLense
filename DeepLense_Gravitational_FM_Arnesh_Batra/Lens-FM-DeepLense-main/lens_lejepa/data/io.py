@@ -20,22 +20,29 @@ import torch.nn.functional as F
 from torchvision.transforms.functional import resize
 
 
+def _collect_object_items(array: np.ndarray, images: list[np.ndarray], scalars: list[float]) -> None:
+    for value in array.reshape(-1):
+        arr = np.asarray(value)
+        if arr.dtype == object:
+            _collect_object_items(arr, images, scalars)
+        elif arr.ndim >= 2:
+            images.append(arr)
+        elif arr.ndim == 0:
+            scalars.append(float(arr))
+
+
 def _unwrap_object_array(array: np.ndarray, path: Path) -> tuple[np.ndarray, list[float]]:
     """Split an object array into its single image payload and any scalars."""
-    values = array.reshape(-1)
-    images = [np.asarray(value) for value in values if np.asarray(value).ndim >= 2]
-    scalars = [float(value) for value in values if np.asarray(value).ndim == 0]
+    images: list[np.ndarray] = []
+    scalars: list[float] = []
+    _collect_object_items(array, images, scalars)
     if len(images) != 1:
         raise ValueError(f"Expected exactly one image inside {path}, found {len(images)}.")
     return images[0], scalars
 
 
-def load_lens_image(path: str | Path) -> np.ndarray:
-    """Return the image stored in a DeepLense file as ``float32 [C, H, W]``."""
-    path = Path(path)
-    array = np.load(path, allow_pickle=True)
-    while array.dtype == object:
-        array, _ = _unwrap_object_array(array, path)
+def _to_chw_float32(array: np.ndarray, path: Path) -> np.ndarray:
+    """Validate and normalise an image array to ``float32 [C, H, W]``."""
     array = np.asarray(array, dtype=np.float32)
     if array.ndim == 2:
         return array[None]
@@ -44,6 +51,15 @@ def load_lens_image(path: str | Path) -> np.ndarray:
     if array.ndim == 3 and array.shape[-1] in (1, 3):
         return np.moveaxis(array, -1, 0)
     raise ValueError(f"Unsupported image shape {array.shape} in {path}.")
+
+
+def load_lens_image(path: str | Path) -> np.ndarray:
+    """Return the image stored in a DeepLense file as ``float32 [C, H, W]``."""
+    path = Path(path)
+    array = np.load(path, allow_pickle=True)
+    if array.dtype == object:
+        array, _ = _unwrap_object_array(array, path)
+    return _to_chw_float32(array, path)
 
 
 def load_axion_image_and_log_mass(path: str | Path) -> tuple[np.ndarray, float]:
@@ -58,8 +74,7 @@ def load_axion_image_and_log_mass(path: str | Path) -> tuple[np.ndarray, float]:
     mass = scalars[0]
     if not np.isfinite(mass) or mass <= 0:
         raise ValueError(f"Axion mass must be finite and positive in {path}, got {mass!r}.")
-    image = np.asarray(image, dtype=np.float32)
-    return (image[None] if image.ndim == 2 else image), float(np.log10(mass))
+    return _to_chw_float32(image, path), float(np.log10(mass))
 
 
 def shift_image(image: np.ndarray, dy: int, dx: int) -> np.ndarray:
