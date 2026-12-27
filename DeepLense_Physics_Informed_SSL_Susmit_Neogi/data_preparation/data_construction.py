@@ -85,8 +85,10 @@ def build_kwargs(einstein_radius, rng):
 def make_data_and_psf():
     """Construct the (fixed) ImageData and PSF — built once, reused per sim."""
     numpix = IMAGE_SIZE
+    # Pixel count and pixel size are passed by position: lenstronomy 1.14.1 renamed
+    # these keywords (numPix -> num_pix, deltapix -> delta_pix); the order is unchanged.
     _, _, ra_at_xy_0, dec_at_xy_0, _, _, Mpix2coord, _ = util.make_grid_with_coordtransform(
-        numPix=numpix, deltapix=PIXEL_SIZE, center_ra=0.0, center_dec=0.0,
+        numpix, PIXEL_SIZE, center_ra=0.0, center_dec=0.0,
         subgrid_res=1, inverse=False
     )
     kwargs_data = {
@@ -103,7 +105,7 @@ def make_data_and_psf():
 
 
 def simulate_one(data, psf, lens_model, light_model, lens_kwargs, source_kwargs,
-                 lens_model_list, light_model_list):
+                 lens_model_list, light_model_list, rng_noise=None):
     """Run one simulation. Returns the (noisy) image as a 2D np.ndarray."""
     model = ImageModel(
         data_class=data,
@@ -115,7 +117,8 @@ def simulate_one(data, psf, lens_model, light_model, lens_kwargs, source_kwargs,
     # NOTE: ImageModel.image takes the kwargs *lists* directly,
     # not a dict-wrapped kwargs_model/kwargs_params pair.
     image = model.image(kwargs_lens=lens_kwargs, kwargs_source=source_kwargs)
-    rng_noise = np.random.default_rng()  # for the noise realization
+    if rng_noise is None:
+        rng_noise = np.random.default_rng()  # for the noise realization
     if BACKGROUND_NOISE != "NONE":
         # Gaussian background + Poisson source noise approximation
         bkg_var = (SKY_BRIGHTNESS + READ_NOISE ** 2 / EXPOSURE_TIME) / EXPOSURE_TIME
@@ -157,6 +160,9 @@ def progress_iter(iterable, total, enabled=True):
 
 def generate(n_samples, out_dir, seed=None, show_progress=True):
     rng = np.random.default_rng(seed)
+    # Separate stream for the noise, derived from the same seed, so that --seed
+    # fixes both the parameters and the noise.
+    rng_noise = np.random.default_rng(None if seed is None else [seed, 1])
     out_dir = Path(out_dir)
     image_dir = out_dir / "images"
     image_dir.mkdir(parents=True, exist_ok=True)
@@ -184,7 +190,8 @@ def generate(n_samples, out_dir, seed=None, show_progress=True):
             try:
                 img = simulate_one(data, psf, lens_model, light_model,
                                    lens_kwargs, source_kwargs,
-                                   lens_model_list, light_model_list)
+                                   lens_model_list, light_model_list,
+                                   rng_noise=rng_noise)
             except Exception as e:
                 # If a particular draw produces a numerical failure (rare),
                 # skip and continue — we still have plenty of samples.
