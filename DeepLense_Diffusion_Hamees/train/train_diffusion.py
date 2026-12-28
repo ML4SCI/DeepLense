@@ -5,6 +5,17 @@ Thanks to Gemini 2.5 for pairing here and there.
 import torch
 import torch.nn as nn
 import torch.optim as optim
+import sys
+from pathlib import Path
+
+# The dataset and model modules live in sibling folders, so make them importable
+# no matter which directory the script is launched from.
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+for _subdir in ("models", "dataset"):
+    _path = str(_PROJECT_ROOT / _subdir)
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
 from model import NanoDiT
 from torch.utils.data import DataLoader
 import torchvision
@@ -14,6 +25,7 @@ from dataset import NpyDataset, diffusion_transforms
 from tqdm import tqdm
 import matplotlib.pyplot as plt
 import os
+import argparse
 from ema_pytorch import EMA
 
 torch.manual_seed(42)
@@ -35,14 +47,14 @@ MIN_LEARNING_RATE = 1e-6
 WARMUP_EPOCHS = 10
 BATCH_SIZE = 160
 EPOCHS = 600
-DEVICE = "cuda:2" if torch.cuda.is_available() else "cpu"
+DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 COMPILE = True
 AMP_DTYPE = torch.float32
 SAMPLE_INTERVAL = 1
 NUM_SAMPLES_PER_CLASS = 4
 CFG_SCALE = 5.0
 CHECKPOINT_SAVE_INTERVAL = 3
-DATA_DIR = "/speech/advait/rooshil/nanoDiT/Model_II_normalized"
+DATA_DIR = str(_PROJECT_ROOT / "data")
 CKPT_SAVE_DIR = "diffusion_training/dit_conditional_ckpts"
 IMG_SAVE_DIR = "diffusion_training/dit_conditional_images"
 NPY_SAVE_DIR = "diffusion_training/dit_conditional_npy"
@@ -306,5 +318,23 @@ def train():
     torch.save(final_checkpoint, f"{CKPT_SAVE_DIR}/dit_conditional_final.pt")
     print("Saved final checkpoint with EMA")
 
+def parse_args():
+    parser = argparse.ArgumentParser(description="Train the conditional NanoDiT diffusion model.")
+    parser.add_argument(
+        "--data-dir",
+        default=DATA_DIR,
+        help="Directory containing one subdirectory of .npy files per class (default: %(default)s).",
+    )
+    parser.add_argument(
+        "--device",
+        default=DEVICE,
+        help='Torch device such as "cpu", "cuda" or "cuda:1" (default: %(default)s).',
+    )
+    return parser.parse_args()
+
+
 if __name__ == "__main__":
+    args = parse_args()
+    DATA_DIR = args.data_dir
+    DEVICE = args.device
     train()

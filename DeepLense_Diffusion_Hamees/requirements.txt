@@ -1,0 +1,8 @@
+torch
+torchvision
+numpy
+matplotlib
+tqdm
+ema-pytorch
+torchmetrics[image]
+torch-fidelity

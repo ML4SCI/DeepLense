@@ -2,10 +2,21 @@ import torch
 import torch.nn as nn
 import numpy as np
 import argparse
+import os
 from torchvision.models import resnet18, ResNet18_Weights
 from torchvision import transforms
 import torch.nn.functional as F
-from in_progress.dataset import classifier_transforms
+import sys
+from pathlib import Path
+
+# The dataset module lives in a sibling folder, so make it importable
+# no matter which directory the script is launched from.
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+_DATASET_DIR = str(_PROJECT_ROOT / "dataset")
+if _DATASET_DIR not in sys.path:
+    sys.path.insert(0, _DATASET_DIR)
+
+from dataset import classifier_transforms
 
 # It's assumed 'classifier_transforms' is defined as it was in your training dataset file.
 # If not, you must redefine it here. We are recreating it based on standard practices.
@@ -101,7 +112,7 @@ if __name__ == "__main__":
     parser.add_argument(
         '--model_path', 
         type=str, 
-        default='/speech/advait/rooshil/nanoDiT/in_progress/classifier_training_resnet18/classifier_ckpts/resnet18_best.pt',
+        default=os.path.join('classifier_training_resnet18', 'classifier_ckpts', 'resnet18_best.pt'),
         help='Path to the trained model checkpoint (.pt file).'
     )
     

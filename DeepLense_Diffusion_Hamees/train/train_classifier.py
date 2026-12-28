@@ -3,8 +3,19 @@ import torch.nn as nn
 import torch.optim as optim
 from torch.utils.data import DataLoader, random_split
 from torchvision.models import resnet34, ResNet34_Weights, resnet18, ResNet18_Weights
+import sys
+from pathlib import Path
+
+# The dataset module lives in a sibling folder, so make it importable
+# no matter which directory the script is launched from.
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+_DATASET_DIR = str(_PROJECT_ROOT / "dataset")
+if _DATASET_DIR not in sys.path:
+    sys.path.insert(0, _DATASET_DIR)
+
 from dataset import NpyDataset, classifier_transforms
 import os
+import argparse
 from tqdm import tqdm
 import matplotlib.pyplot as plt
 import numpy as np
@@ -14,12 +25,12 @@ torch.cuda.manual_seed(42)
 torch.cuda.manual_seed_all(42)
 torch.set_float32_matmul_precision('high')
 
-DATA_DIR = "/speech/advait/rooshil/nanoDiT/Model_II_normalized"
+DATA_DIR = str(_PROJECT_ROOT / "data")
 NUM_CLASSES = 3
 BATCH_SIZE = 180
 LEARNING_RATE = 1e-4
 EPOCHS = 40
-DEVICE = "cuda:3" if torch.cuda.is_available() else "cpu"
+DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 TRAIN_RATIO = 0.7
 VAL_RATIO = 0.15
 TEST_RATIO = 0.15
@@ -203,5 +214,23 @@ def train_classifier():
     test_loss, test_acc = evaluate_model(model, test_loader, criterion, DEVICE)
     print(f"Test - Loss: {test_loss:.4f}, Accuracy: {test_acc:.2f}%")
 
+def parse_args():
+    parser = argparse.ArgumentParser(description="Train the ResNet18 classifier.")
+    parser.add_argument(
+        "--data-dir",
+        default=DATA_DIR,
+        help="Directory containing one subdirectory of .npy files per class (default: %(default)s).",
+    )
+    parser.add_argument(
+        "--device",
+        default=DEVICE,
+        help='Torch device such as "cpu", "cuda" or "cuda:1" (default: %(default)s).',
+    )
+    return parser.parse_args()
+
+
 if __name__ == "__main__":
+    args = parse_args()
+    DATA_DIR = args.data_dir
+    DEVICE = args.device
     train_classifier()
