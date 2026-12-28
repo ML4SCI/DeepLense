@@ -257,13 +257,22 @@ class NpyDiffusionDataset(torch.utils.data.Dataset):
 
         return img, label
 
-# Training dataset and loader
-train_ds = NpyDiffusionDataset('./Model_II')
-train_loader = DataLoader(train_ds, batch_size=BATCH_SIZE, shuffle=True,num_workers=4, pin_memory=True)
+def get_dataloaders(train_dir='./Model_II', test_dir='./Model_II_test', batch_size=BATCH_SIZE, num_workers=4):
+    """Build the training and test datasets and DataLoaders.
 
-# Test/validation dataset and loader
-test_ds = NpyDiffusionDataset('./Model_II_test')
-test_loader = DataLoader(test_ds, batch_size=BATCH_SIZE, shuffle=True, num_workers=4, pin_memory=True)
+    Kept out of module level so that importing model_grav only defines the
+    model, noise schedule and samplers, and does not need the dataset.
+    """
+    loaders = []
+    for root in (train_dir, test_dir):
+        ds = NpyDiffusionDataset(root)
+        if len(ds) == 0:
+            raise FileNotFoundError(
+                f"No .npy files found under {root!r} in the axion, cdm or no_sub folders."
+            )
+        loaders.append(ds)
+        loaders.append(DataLoader(ds, batch_size=batch_size, shuffle=True, num_workers=num_workers, pin_memory=True))
+    return tuple(loaders)
 
 
 #--------------------------------------------------------------------------------------------
