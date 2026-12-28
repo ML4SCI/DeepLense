@@ -50,5 +50,5 @@ diffusion = Diffusion(noise_steps=config.diff.noise_steps, beta_start=config.dif
 # diffusion.save_images(sampled_images, os.path.join("plots", f"no_sub_420.jpg"))
 
 # Calculating Fid scores
-FID_Score = diffusion.cal_ssim(model=model, train_dl=data_loader, device=config.device)
+FID_Score = diffusion.cal_fid(model=model, train_dl=data_loader, device=config.device)
 print("FID score: ", FID_Score)
