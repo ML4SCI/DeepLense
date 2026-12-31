@@ -39,9 +39,13 @@ class Patches(torch.nn.Module):
 
     def __init__(self, patch_size, **kwargs):
         super().__init__(**kwargs)
+        if patch_size <= 0:
+            raise ValueError(f"patch_size must be positive, got {patch_size}.")
         self.patch_size = patch_size
 
     def forward(self, x):
+        if x.ndim != 4:
+            raise ValueError(f"Expected 4D tensor (N, C, H, W), got shape {tuple(x.shape)}.")
         x = F.pad(x, (1, 1, 1, 1))
         patches = x.unfold(2, self.patch_size, self.patch_size).unfold(
             3, self.patch_size, self.patch_size
@@ -66,8 +70,12 @@ class PatchEncoder(torch.nn.Module):
         self.position_embedding = Embedding(num_patches, projection_dim)
 
     def forward(self, patch):
-        positions = torch.arange(0, self.num_patches, dtype=torch.long).to(
-            next(self.parameters()).device
+        if patch.ndim < 2 or patch.shape[-2] != self.num_patches:
+            raise ValueError(
+                f"Expected tensor with num_patches={self.num_patches} at dim -2, got shape {tuple(patch.shape)}."
+            )
+        positions = torch.arange(
+            0, self.num_patches, dtype=torch.long, device=self.position_embedding.weight.device
         )
         # Add patch embeddings and position embeddings
         encoded = self.projection(patch) + self.position_embedding(positions)
@@ -95,7 +103,7 @@ class Transformer(torch.nn.Module):
         input_shape = (num_patches, projection_dim)
         self.norm1 = LayerNorm(input_shape, eps=epsilon)
         self.attention = MultiheadAttention(
-            projection_dim, num_heads=num_heads, dropout=dropout_rate
+            projection_dim, num_heads=num_heads, dropout=dropout_rate, batch_first=True
         )
         self.norm2 = LayerNorm(input_shape, eps=epsilon)
         self.ffn = FFN(input_shape[-1], transformer_units, dropout_rate)
