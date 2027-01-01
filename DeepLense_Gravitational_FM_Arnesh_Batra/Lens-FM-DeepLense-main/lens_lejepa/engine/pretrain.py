@@ -93,8 +93,9 @@ class _Setup:
 def pretrain(config: PretrainConfig, resume: str | Path | None = None) -> Path:
     """Train an encoder and return the run directory.
 
-    Writes ``last_pretrain.pt`` and ``pretrain_metrics.csv`` after every epoch,
-    so a run can be resumed with ``resume=<run_dir>/last_pretrain.pt``.
+    Writes ``last_pretrain.pt`` after healthy epochs (and the final epoch of an
+    accepted run) and ``pretrain_metrics.csv`` after every epoch, so a run can
+    be resumed with ``resume=<run_dir>/last_pretrain.pt``.
     """
     set_seed(config.seed)
     device = resolve_device(config.device)
@@ -171,19 +172,22 @@ def pretrain(config: PretrainConfig, resume: str | Path | None = None) -> Path:
             raise RuntimeError(f"Representation collapsed for {collapse_epochs} epochs: {diagnostics}. Run rejected.")
         if not math.isfinite(metrics["loss"]):
             raise FloatingPointError("Non-finite epoch loss.")
-        # Only healthy checkpoints are written, so a collapsed run can never be used downstream.
-        torch.save(
-            {
-                "method": config.method,
-                "epoch": epoch,
-                "step": lr_schedule.step_count,
-                **setup.state(),
-                "optimizer": optimizer.state_dict(),
-                "collapse_epochs": collapse_epochs,
-                "config": config_to_dict(config),
-                "diagnostics": diagnostics,
-            },
-            run_dir / "last_pretrain.pt",
-        )
+        # Skip collapsed intermediate epochs so a rejected run never overwrites a healthy
+        # checkpoint or leaves a collapsed one behind; still save the final epoch of an
+        # accepted run so short smoke tests and resumes keep ``last_pretrain.pt``.
+        if not collapsed or epoch == config.epochs:
+            torch.save(
+                {
+                    "method": config.method,
+                    "epoch": epoch,
+                    "step": lr_schedule.step_count,
+                    **setup.state(),
+                    "optimizer": optimizer.state_dict(),
+                    "collapse_epochs": collapse_epochs,
+                    "config": config_to_dict(config),
+                    "diagnostics": diagnostics,
+                },
+                run_dir / "last_pretrain.pt",
+            )
     logger.info("Pretraining finished: %s", run_dir / "last_pretrain.pt")
     return run_dir
