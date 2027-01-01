@@ -21,6 +21,13 @@
   <a href="mailto:ml4-sci@cern.ch">Contact</a>
 </p>
 
+<p align="center">
+  Follow&nbsp;
+  <a href="https://www.linkedin.com/company/deeplense/" title="Follow DeepLense on LinkedIn"><img src="Images_for_README/social-linkedin.svg" width="16" height="16" align="absmiddle" alt="">&nbsp;LinkedIn</a>&nbsp;&nbsp;·&nbsp;
+  <a href="https://x.com/DeepLenseAI" title="Follow DeepLense on X"><img src="Images_for_README/social-x.svg" width="16" height="16" align="absmiddle" alt="X"></a>&nbsp;&nbsp;·&nbsp;
+  <a href="https://bsky.app/profile/deeplense.org" title="Follow DeepLense on Bluesky"><img src="Images_for_README/social-bluesky.svg" width="16" height="16" align="absmiddle" alt="">&nbsp;Bluesky</a>
+</p>
+
 ---
 
 ## About DeepLense
