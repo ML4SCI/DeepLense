@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import copy
 import math
+from collections import deque
 from pathlib import Path
 
 import numpy as np
@@ -23,7 +24,7 @@ from ..config import PretrainConfig, config_to_dict
 from ..data import UnlabelledLensDataset, make_loader
 from ..data.io import standardise
 from ..models import BlockMaskCollator, JEPAPredictor, LeJEPAProjector, MaskConfig, build_encoder, count_parameters
-from ..ssl import LensLeJEPAObjective, MaskedJEPAObjective, ema_update, pretraining_diagnostics
+from ..ssl import LensLeJEPAObjective, MaskedJEPAObjective, ema_update, pretraining_diagnostics, representation_stats
 from ..utils import WarmupCosine, append_csv, check_finite, logger, make_run_dir, resolve_device, set_seed, write_json
 
 
@@ -90,6 +91,45 @@ class _Setup:
             self.objective.sigreg.step.fill_(state["sigreg_step"])
 
 
+_DIAGNOSTIC_MIN_IMAGES = 128
+
+
+def _push_recent(window: deque[torch.Tensor], tokens: torch.Tensor, count: int, min_images: int = _DIAGNOSTIC_MIN_IMAGES) -> int:
+    """Keep the most recent detached token batches covering at least ``min_images``."""
+    tokens = tokens.detach()
+    batch_size = tokens.shape[0]
+    if batch_size >= min_images:
+        window.clear()
+        window.append(tokens)
+        return batch_size
+    window.append(tokens)
+    count += batch_size
+    while count - window[0].shape[0] >= min_images:
+        count -= window.popleft().shape[0]
+    excess = count - min_images
+    if excess > 0 and len(window) > 1:
+        # Clone after slicing so the discarded head of the oldest batch can be freed.
+        window[0] = window[0][excess:].contiguous().clone()
+        count -= excess
+    return count
+
+
+def _window_diagnostics(window: deque[torch.Tensor]) -> dict[str, float]:
+    """Compute epoch collapse diagnostics from one or more recent token batches."""
+    if len(window) == 1:
+        return pretraining_diagnostics(window[0])
+    if len({batch.shape[1] for batch in window}) == 1:
+        return pretraining_diagnostics(torch.cat(list(window), dim=0))
+    # Masked JEPA methods vary context length per batch; pool and flatten before concatenating.
+    pooled = representation_stats(torch.cat([batch.mean(dim=1) for batch in window], dim=0))
+    patch = representation_stats(torch.cat([batch.reshape(-1, batch.shape[-1]) for batch in window], dim=0))
+    return {
+        **pooled,
+        "patch_feature_std": patch["feature_std"],
+        "patch_effective_rank_fraction": patch["effective_rank_fraction"],
+    }
+
+
 def pretrain(config: PretrainConfig, resume: str | Path | None = None) -> Path:
     """Train an encoder and return the run directory.
 
@@ -134,6 +174,8 @@ def pretrain(config: PretrainConfig, resume: str | Path | None = None) -> Path:
             module.train()
         sums: dict[str, float] = {}
         grad_norms: list[float] = []
+        diagnostic_window: deque[torch.Tensor] = deque()
+        diagnostic_count = 0
         progress = tqdm(loader, total=steps_per_epoch, desc=f"pretrain {epoch}/{config.epochs}", leave=False)
         for step, batch in enumerate(progress, start=1):
             if step > steps_per_epoch:
@@ -154,10 +196,11 @@ def pretrain(config: PretrainConfig, resume: str | Path | None = None) -> Path:
                 ema_update(setup.teacher, setup.encoder, m.ema_start + done * (m.ema_end - m.ema_start) / max(total_steps - 1, 1))
             for key, value in {"loss": loss, **{k: v for k, v in parts.items() if k != "canonical_tokens"}}.items():
                 sums[key] = sums.get(key, 0.0) + float(value)
+            diagnostic_count = _push_recent(diagnostic_window, parts["canonical_tokens"], diagnostic_count)
             progress.set_postfix(loss=f"{loss.item():.4f}")
 
-        # Diagnostics on the last batch of the epoch: detect representation collapse.
-        diagnostics = pretraining_diagnostics(parts["canonical_tokens"])
+        # Collect enough recent batches to avoid rank caps when the final batch is small.
+        diagnostics = _window_diagnostics(diagnostic_window)
         metrics = {"epoch": epoch, **{k: v / steps_per_epoch for k, v in sums.items()}, "grad_norm": float(np.mean(grad_norms)), **diagnostics}
         collapsed = diagnostics["feature_std"] < config.collapse_std_threshold or diagnostics["effective_rank_fraction"] < config.collapse_rank_threshold
         collapse_epochs = collapse_epochs + 1 if collapsed else 0
