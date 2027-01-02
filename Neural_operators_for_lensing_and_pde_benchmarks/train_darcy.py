@@ -259,9 +259,10 @@ class SpectralConv2d(nn.Module):
         B, C, H, W = x.shape
         xf = torch.fft.rfft2(x, norm="ortho")
         of = torch.zeros(B, self.w1_re.shape[1], H, W//2+1, dtype=torch.cfloat, device=x.device)
-        m1, m2 = min(self.m1,H), min(self.m2,W//2+1)
-        of[:,:,:m1,:m2] = torch.einsum("bixy,ioxy->boxy", xf[:,:,:m1,:m2], torch.complex(self.w1_re[:,:,:m1,:m2], self.w1_im[:,:,:m1,:m2]))
-        of[:,:,-m1:,:m2] = torch.einsum("bixy,ioxy->boxy", xf[:,:,-m1:,:m2], torch.complex(self.w2_re[:,:,:m1,:m2], self.w2_im[:,:,:m1,:m2]))
+        # split the rows between the two blocks so they never overlap on small (pooled) grids
+        p1, n1, m2 = min(self.m1,(H+1)//2), min(self.m1,H//2), min(self.m2,W//2+1)
+        of[:,:,:p1,:m2] = torch.einsum("bixy,ioxy->boxy", xf[:,:,:p1,:m2], torch.complex(self.w1_re[:,:,:p1,:m2], self.w1_im[:,:,:p1,:m2]))
+        of[:,:,-n1:,:m2] = torch.einsum("bixy,ioxy->boxy", xf[:,:,-n1:,:m2], torch.complex(self.w2_re[:,:,-n1:,:m2], self.w2_im[:,:,-n1:,:m2]))
         return torch.fft.irfft2(of, s=(H,W), norm="ortho")
 
 class FNOBlock(nn.Module):
