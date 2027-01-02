@@ -1,5 +1,6 @@
 """End-to-end CPU runs of every command on a tiny synthetic dataset."""
 
+import importlib
 import json
 
 import pytest
@@ -70,6 +71,38 @@ def test_pretrain_and_resume(fake_root, tmp_path):
     run = pretrain(config, resume=run / "last_pretrain.pt")
     assert torch.load(run / "last_pretrain.pt", weights_only=False)["epoch"] == 3
     assert (run / "pretrain_metrics.csv").read_text().count("\n") == 4
+
+
+@pytest.mark.parametrize("method,encoder,workers", [("lens_lejepa", "vit_tiny", 0), ("lens_lejepa", "vit_tiny", 1), ("lens_jepa", "lens_jepa", 0)])
+def test_resumed_run_matches_uninterrupted_run(fake_root, tmp_path, monkeypatch, method, encoder, workers):
+    """A run that dies during epoch 3 and is resumed must end with the weights of a run that never stopped."""
+    engine = importlib.import_module("lens_lejepa.engine.pretrain")
+
+    def config(name):
+        c = _pretrain_config(fake_root, tmp_path / name, method, encoder)
+        c.epochs, c.workers = 4, workers
+        return c
+
+    expected = torch.load(pretrain(config("full")) / "last_pretrain.pt", weights_only=False)
+
+    append_csv = engine.append_csv
+
+    def die_in_epoch_3(path, row):
+        if row["epoch"] == 3:
+            raise InterruptedError
+        append_csv(path, row)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(engine, "append_csv", die_in_epoch_3)
+        with pytest.raises(InterruptedError):
+            pretrain(config("resumed"))
+    checkpoint = tmp_path / "resumed" / "pretrain" / method / "t" / "last_pretrain.pt"
+    assert torch.load(checkpoint, weights_only=False)["epoch"] == 2
+
+    actual = torch.load(pretrain(config("resumed"), resume=checkpoint) / "last_pretrain.pt", weights_only=False)
+    for part in ("encoder", "head"):
+        for key, value in expected[part].items():
+            assert torch.equal(actual[part][key], value), f"{part}.{key}"
 
 
 @pytest.mark.parametrize(

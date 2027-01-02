@@ -24,7 +24,7 @@ from ..data import UnlabelledLensDataset, make_loader
 from ..data.io import standardise
 from ..models import BlockMaskCollator, JEPAPredictor, LeJEPAProjector, MaskConfig, build_encoder, count_parameters
 from ..ssl import LensLeJEPAObjective, MaskedJEPAObjective, ema_update, pretraining_diagnostics
-from ..utils import WarmupCosine, append_csv, check_finite, logger, make_run_dir, resolve_device, set_seed, write_json
+from ..utils import WarmupCosine, append_csv, check_finite, get_rng_state, logger, make_run_dir, resolve_device, set_rng_state, set_seed, write_json
 
 
 def _param_groups(*modules: nn.Module) -> list[dict]:
@@ -125,6 +125,14 @@ def pretrain(config: PretrainConfig, resume: str | Path | None = None) -> Path:
         lr_schedule.step_count = wd_schedule.step_count = state["step"]
         if config.is_masked:
             loader.collate_fn.iteration = state["step"] - 1
+        if "rng" in state:
+            set_rng_state(state["rng"], device)
+            if config.workers > 0:
+                # Persistent workers draw one seed when they start. An uninterrupted run did that in
+                # epoch 1, so here it must not come out of the restored stream.
+                loader.generator = torch.Generator()
+        else:
+            logger.warning("%s has no random state; shuffling and augmentations restart from the first epoch.", resume)
         logger.info("Resumed from %s at epoch %d", resume, start_epoch)
 
     autocast = torch.autocast(device.type, dtype=torch.bfloat16, enabled=config.bf16 and device.type == "cuda")
@@ -180,6 +188,7 @@ def pretrain(config: PretrainConfig, resume: str | Path | None = None) -> Path:
                 **setup.state(),
                 "optimizer": optimizer.state_dict(),
                 "collapse_epochs": collapse_epochs,
+                "rng": get_rng_state(device),
                 "config": config_to_dict(config),
                 "diagnostics": diagnostics,
             },
