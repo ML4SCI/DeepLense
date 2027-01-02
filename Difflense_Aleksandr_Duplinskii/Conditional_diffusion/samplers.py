@@ -1,20 +1,22 @@
+from contextlib import contextmanager
+import math
+from typing import Optional
+
+import numpy as np
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
-from torchvision import datasets, transforms
-from torch.utils.data import DataLoader
-import numpy as np
-import matplotlib.pyplot as plt
-import copy
-from torch.utils.data import random_split
-from einops import rearrange
-import os
-import random
-from scipy.ndimage import gaussian_filter
-from typing import Optional, Tuple, Union
 
-from models import get_time_embedding_continuous
-from torch.amp import GradScaler, autocast
+try:
+    from models import get_time_embedding_continuous
+except (ImportError, NameError):
+    def get_time_embedding_continuous(t: torch.Tensor, dim: int) -> torch.Tensor:
+        """Continuous sinusoidal time embedding for flow matching."""
+        half_dim = dim // 2
+        freqs = torch.exp(
+            -math.log(10000) * torch.arange(0, half_dim, dtype=torch.float32, device=t.device) / half_dim
+        )
+        angles = t[:, None] * freqs[None, :]
+        return torch.cat([torch.sin(angles), torch.cos(angles)], dim=-1)
 
 # --- Hyperparameters ---
 T = 1000
@@ -22,6 +24,34 @@ BATCH_SIZE = 256
 IMG_SIZE = 64
 EMBED_DIM = 128
 DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
+
+
+@contextmanager
+def _eval_mode(model: nn.Module):
+    """Temporarily switch model to eval mode and restore original training state."""
+    was_training = model.training
+    model.eval()
+    try:
+        yield
+    finally:
+        if was_training:
+            model.train()
+
+
+def _model_device(model: nn.Module) -> torch.device:
+    """Infer the target device from model parameters or buffers, falling back to DEVICE."""
+    for tensor in model.parameters():
+        return tensor.device
+    for tensor in model.buffers():
+        return tensor.device
+    return torch.device(DEVICE)
+
+
+def _schedule_tensors(device: torch.device, num_steps: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Validate step count against the precomputed schedule and move slices to ``device``."""
+    if num_steps <= 0 or num_steps > len(betas):
+        raise ValueError(f"T must be in [1, {len(betas)}], got {num_steps}")
+    return betas.to(device), alphas.to(device), alphas_cumprod.to(device)
 
 
 def cosine_beta_schedule(timesteps, s=0.008):
@@ -71,9 +101,11 @@ def update_ema(ema_model, model, decay):
             ema_param.data.mul_(decay).add_(param.data, alpha=1 - decay)
             
 # --- Timestep Embedding ---
-def get_timestep_embedding(timesteps, dim):
+def get_timestep_embedding(timesteps: torch.Tensor, dim: int) -> torch.Tensor:
     half_dim = dim // 2
-    freqs = torch.exp(-np.log(10000) * torch.arange(0, half_dim).float() / half_dim).to(DEVICE)
+    freqs = torch.exp(
+        -math.log(10000) * torch.arange(0, half_dim, dtype=torch.float32, device=timesteps.device) / half_dim
+    )
     angles = timesteps[:, None].float() * freqs[None, :]
     return torch.cat([torch.sin(angles), torch.cos(angles)], dim=-1)
 
@@ -99,22 +131,24 @@ def predict_x0_from_noise(x_t, t, pred_noise, alphas_cumprod):
     return x0_hat.clamp(-1, 1)  # Optional clamp to valid range
 
 
-def sample_epsilon(model, n_samples=1):
-    model.eval()
-    x = torch.randn(n_samples, 1, IMG_SIZE, IMG_SIZE, device=DEVICE)  # Start with x_T
+def sample_epsilon(model: nn.Module, n_samples: int = 1) -> torch.Tensor:
+    if n_samples <= 0:
+        raise ValueError(f"n_samples must be positive, got {n_samples}")
+    device = _model_device(model)
+    betas_dev, alphas_dev, alphas_cumprod_dev = _schedule_tensors(device, T)
+    x = torch.randn(n_samples, 1, IMG_SIZE, IMG_SIZE, device=device)  # Start with x_T
 
-    with torch.no_grad():
+    with _eval_mode(model), torch.no_grad():
         for t in reversed(range(T)):
-            t_batch = torch.full((n_samples,), t, device=DEVICE, dtype=torch.long)
+            t_batch = torch.full((n_samples,), t, device=device, dtype=torch.long)
             t_emb = get_timestep_embedding(t_batch, EMBED_DIM)
 
             eps_theta = model(x, t_emb)
-            # print(f"[t={t}] eps_theta stats — mean: {eps_theta.mean().item():.4f}, std: {eps_theta.std().item():.4f}")
 
-            alpha_t = alphas[t_batch].view(-1, 1, 1, 1).to(DEVICE)
-            alpha_bar_t = alphas_cumprod[t_batch].view(-1, 1, 1, 1).to(DEVICE)
-            beta_t = betas[t_batch].view(-1, 1, 1, 1).to(DEVICE)
-            
+            alpha_t = alphas_dev[t_batch].view(-1, 1, 1, 1)
+            alpha_bar_t = alphas_cumprod_dev[t_batch].view(-1, 1, 1, 1)
+            beta_t = betas_dev[t_batch].view(-1, 1, 1, 1)
+
             assert eps_theta.shape == x.shape, "Prediction shape mismatch"
             assert alpha_t.shape == x.shape[:1] + (1, 1, 1), "alpha_t shape mismatch"
             assert not torch.isnan(eps_theta).any(), "NaNs in prediction"
@@ -128,7 +162,8 @@ def sample_epsilon(model, n_samples=1):
             x = mu + torch.sqrt(beta_t) * noise
     return (x + 1) / 2
 
-def sample_epsilon_conditional(model, x_cond, T=T):
+
+def sample_epsilon_conditional(model: nn.Module, x_cond: torch.Tensor, T: int = T) -> torch.Tensor:
     """
     Conditional sampling from diffusion model.
 
@@ -140,20 +175,23 @@ def sample_epsilon_conditional(model, x_cond, T=T):
     Returns:
         Generated high-resolution image [B, 1, H, W] in [0, 1] range
     """
-    model.eval()
+    if x_cond.ndim != 4 or x_cond.size(0) == 0:
+        raise ValueError(f"x_cond must be a non-empty 4D tensor [B, C, H, W], got {tuple(x_cond.shape)}")
+    device = x_cond.device
+    betas_dev, alphas_dev, alphas_cumprod_dev = _schedule_tensors(device, T)
     n_samples = x_cond.size(0)
     x = torch.randn_like(x_cond)  # Start from noise, same shape as condition
 
-    with torch.no_grad():
+    with _eval_mode(model), torch.no_grad():
         for t in reversed(range(T)):
-            t_batch = torch.full((n_samples,), t, device=DEVICE, dtype=torch.long)
+            t_batch = torch.full((n_samples,), t, device=device, dtype=torch.long)
             t_emb = get_timestep_embedding(t_batch, EMBED_DIM)
 
-            eps_theta = model(x, t_emb, x_cond)  # 👈 Conditional input
+            eps_theta = model(x, t_emb, x_cond)
 
-            alpha_t = alphas[t_batch].view(-1, 1, 1, 1).to(DEVICE)
-            alpha_bar_t = alphas_cumprod[t_batch].view(-1, 1, 1, 1).to(DEVICE)
-            beta_t = betas[t_batch].view(-1, 1, 1, 1).to(DEVICE)
+            alpha_t = alphas_dev[t_batch].view(-1, 1, 1, 1)
+            alpha_bar_t = alphas_cumprod_dev[t_batch].view(-1, 1, 1, 1)
+            beta_t = betas_dev[t_batch].view(-1, 1, 1, 1)
 
             mu = (1.0 / torch.sqrt(alpha_t)) * (
                 x - ((1 - alpha_t) / torch.sqrt(1 - alpha_bar_t)) * eps_theta
@@ -165,49 +203,40 @@ def sample_epsilon_conditional(model, x_cond, T=T):
     return (x + 1) / 2  # Return in [0, 1] range
 
 
+def sample_v(model: nn.Module, n_samples: int = 1) -> torch.Tensor:
+    if n_samples <= 0:
+        raise ValueError(f"n_samples must be positive, got {n_samples}")
+    device = _model_device(model)
+    betas_dev, alphas_dev, alphas_cumprod_dev = _schedule_tensors(device, T)
 
-def sample_v(model, n_samples=1):
-    model.eval()
-    with torch.no_grad():
-        x = torch.randn(n_samples, 1, IMG_SIZE, IMG_SIZE, device=DEVICE)  # x_T
+    with _eval_mode(model), torch.no_grad():
+        x = torch.randn(n_samples, 1, IMG_SIZE, IMG_SIZE, device=device)  # x_T
 
         for t in reversed(range(T)):
-            t_batch = torch.full((n_samples,), t, device=DEVICE, dtype=torch.long)
-            t_emb   = get_timestep_embedding(t_batch, EMBED_DIM)
+            t_batch = torch.full((n_samples,), t, device=device, dtype=torch.long)
+            t_emb = get_timestep_embedding(t_batch, EMBED_DIM)
 
-            # Predict v
             v_pred = model(x, t_emb)
-            # v_pred = model(x, t)
 
-            # Get per-sample scalars
-            alpha_bar_t = alphas_cumprod[t_batch].view(-1, 1, 1, 1)  # [B,1,1,1]
-            sqrt_ab     = torch.sqrt(alpha_bar_t)
-            sigma_t     = torch.sqrt(1. - alpha_bar_t)
+            alpha_bar_t = alphas_cumprod_dev[t_batch].view(-1, 1, 1, 1)
+            sqrt_ab = torch.sqrt(alpha_bar_t)
+            sigma_t = torch.sqrt(1. - alpha_bar_t)
 
-            # Recover predicted noise ε̂
             eps_theta = sqrt_ab * v_pred + sigma_t * x
 
-            alpha_t = alphas[t_batch].view(-1, 1, 1, 1)
-            beta_t  = betas[t_batch].view(-1, 1, 1, 1)
+            alpha_t = alphas_dev[t_batch].view(-1, 1, 1, 1)
+            beta_t = betas_dev[t_batch].view(-1, 1, 1, 1)
 
             mu = (1 / torch.sqrt(alpha_t)) * (x - (1 - alpha_t) / sigma_t * eps_theta)
-
-            if t > 0:
-                noise = torch.randn_like(x)
-            else:
-                noise = torch.zeros_like(x)
-
+            noise = torch.randn_like(x) if t > 0 else torch.zeros_like(x)
             x = mu + torch.sqrt(beta_t) * noise
 
-        # Final output should be in [-1, 1]
         x = torch.clamp(x, -1., 1.)
-
-        # Optional: convert to [0, 1] if needed for display
-        # return F.interpolate((x + 1) / 2, size=(150, 150), mode='bilinear', align_corners=False)
         return (x + 1) / 2
-    
+
+
 @torch.no_grad()
-def sample_v_conditional(model, x_cond, T=T):
+def sample_v_conditional(model: nn.Module, x_cond: torch.Tensor, T: int = T) -> torch.Tensor:
     """
     Conditional sampling with v-parameterization.
 
@@ -220,38 +249,45 @@ def sample_v_conditional(model, x_cond, T=T):
     Returns:
         Generated high-resolution image [B, 1, H, W] in [0, 1].
     """
-    model.eval()
+    if x_cond.ndim != 4 or x_cond.size(0) == 0:
+        raise ValueError(f"x_cond must be a non-empty 4D tensor [B, C, H, W], got {tuple(x_cond.shape)}")
+    device = x_cond.device
+    betas_dev, alphas_dev, alphas_cumprod_dev = _schedule_tensors(device, T)
     B = x_cond.size(0)
-    x = torch.randn_like(x_cond, device=x_cond.device)  # x_T
+    x = torch.randn_like(x_cond, device=device)  # x_T
 
-    for t in reversed(range(T)):
-        t_batch = torch.full((B,), t, device=x_cond.device, dtype=torch.long)
-        t_emb   = get_timestep_embedding(t_batch, EMBED_DIM)
+    with _eval_mode(model):
+        for t in reversed(range(T)):
+            t_batch = torch.full((B,), t, device=device, dtype=torch.long)
+            t_emb = get_timestep_embedding(t_batch, EMBED_DIM)
 
-        # --- predict v (conditional) ---
-        v_pred = model(x, t_emb, x_cond)  # same API as your epsilon-conditional model
+            v_pred = model(x, t_emb, x_cond)
 
-        # --- convert v -> epsilon_hat ---
-        alpha_bar_t = alphas_cumprod[t_batch].view(B, 1, 1, 1)          # \bar{alpha}_t
-        sqrt_ab     = torch.sqrt(alpha_bar_t)                            # sqrt(\bar{alpha}_t)
-        sigma_t     = torch.sqrt(1.0 - alpha_bar_t)                      # sqrt(1-\bar{alpha}_t)
-        eps_hat     = sqrt_ab * v_pred + sigma_t * x                     # <- from your unconditional code
+            alpha_bar_t = alphas_cumprod_dev[t_batch].view(B, 1, 1, 1)
+            sqrt_ab = torch.sqrt(alpha_bar_t)
+            sigma_t = torch.sqrt(1.0 - alpha_bar_t)
+            eps_hat = sqrt_ab * v_pred + sigma_t * x
 
-        # --- DDPM step (same as epsilon-param) ---
-        alpha_t = alphas[t_batch].view(B, 1, 1, 1)
-        beta_t  = betas[t_batch].view(B, 1, 1, 1)
+            alpha_t = alphas_dev[t_batch].view(B, 1, 1, 1)
+            beta_t = betas_dev[t_batch].view(B, 1, 1, 1)
 
-        # mu_t = (1/sqrt(alpha_t)) * (x_t - ((1 - alpha_t)/sqrt(1 - \bar{alpha}_t)) * eps_hat)
-        mu = (1.0 / torch.sqrt(alpha_t)) * (x - ((1.0 - alpha_t) / sigma_t) * eps_hat)
+            mu = (1.0 / torch.sqrt(alpha_t)) * (x - ((1.0 - alpha_t) / sigma_t) * eps_hat)
 
-        noise = torch.randn_like(x) if t > 0 else torch.zeros_like(x)
-        x = mu + torch.sqrt(beta_t) * noise
+            noise = torch.randn_like(x) if t > 0 else torch.zeros_like(x)
+            x = mu + torch.sqrt(beta_t) * noise
 
     x = torch.clamp(x, -1.0, 1.0)
     return (x + 1.0) / 2.0
 
+
 @torch.no_grad()
-def sample_v_conditional_cfg(model, x_cond, T=T, guidance_scale=2.0, timesteps=None):
+def sample_v_conditional_cfg(
+    model: nn.Module,
+    x_cond: torch.Tensor,
+    T: int = T,
+    guidance_scale: float = 2.0,
+    timesteps=None,
+) -> torch.Tensor:
     """
     v-parameterized conditional sampling with classifier-free guidance.
     model: predicts v; signature model(x_t, t_emb, x_cond)
@@ -259,50 +295,55 @@ def sample_v_conditional_cfg(model, x_cond, T=T, guidance_scale=2.0, timesteps=N
     guidance_scale: s; 1.0 = no guidance; 2-3 gives stronger adherence to condition
     timesteps: optional list/1D tensor of descending ints; default uses all 0..T-1
     """
+    if x_cond.ndim != 4 or x_cond.size(0) == 0:
+        raise ValueError(f"x_cond must be a non-empty 4D tensor [B, C, H, W], got {tuple(x_cond.shape)}")
     device = x_cond.device
+    betas_dev, alphas_dev, alphas_cumprod_dev = _schedule_tensors(device, T)
     B = x_cond.size(0)
     x = torch.randn_like(x_cond)
 
     if timesteps is None:
-        t_schedule = torch.arange(T-1, -1, -1, device=device)
+        t_schedule = torch.arange(T - 1, -1, -1, device=device)
     else:
         t_schedule = torch.as_tensor(timesteps, device=device).long()
+        if t_schedule.numel() == 0 or (t_schedule < 0).any() or (t_schedule >= len(betas_dev)).any():
+            raise ValueError(f"timesteps must be non-empty with values in [0, {len(betas_dev) - 1}]")
 
     zeros_cond = torch.zeros_like(x_cond)
 
-    for t in t_schedule:
-        t_batch = torch.full((B,), int(t), device=device, dtype=torch.long)
-        t_emb   = get_timestep_embedding(t_batch, EMBED_DIM)
+    with _eval_mode(model):
+        for t in t_schedule:
+            t_val = int(t.item())
+            t_batch = torch.full((B,), t_val, device=device, dtype=torch.long)
+            t_emb = get_timestep_embedding(t_batch, EMBED_DIM)
 
-        # predict v for uncond and cond
-        v_uncond = model(x, t_emb, zeros_cond)
-        v_cond   = model(x, t_emb, x_cond)
-        v_guided = v_uncond + guidance_scale * (v_cond - v_uncond)
+            v_uncond = model(x, t_emb, zeros_cond)
+            v_cond = model(x, t_emb, x_cond)
+            v_guided = v_uncond + guidance_scale * (v_cond - v_uncond)
 
-        # convert v -> eps_hat
-        alpha_bar_t = alphas_cumprod[t_batch].view(B,1,1,1)
-        alpha_t = torch.sqrt(alpha_bar_t)
-        sigma_t = torch.sqrt(1.0 - alpha_bar_t)
-        eps_hat = alpha_t * v_guided + sigma_t * x
+            alpha_bar_t = alphas_cumprod_dev[t_batch].view(B, 1, 1, 1)
+            alpha_t = torch.sqrt(alpha_bar_t)
+            sigma_t = torch.sqrt(1.0 - alpha_bar_t)
+            eps_hat = alpha_t * v_guided + sigma_t * x
 
-        # DDPM update
-        alpha_t_scalar = alphas[t_batch].view(B,1,1,1)
-        beta_t         = betas[t_batch].view(B,1,1,1)
-        mu = (1.0 / torch.sqrt(alpha_t_scalar)) * (x - ((1.0 - alpha_t_scalar) / sigma_t) * eps_hat)
-        noise = torch.randn_like(x) if t > 0 else torch.zeros_like(x)
-        x = mu + torch.sqrt(beta_t) * noise
+            alpha_t_scalar = alphas_dev[t_batch].view(B, 1, 1, 1)
+            beta_t = betas_dev[t_batch].view(B, 1, 1, 1)
+            mu = (1.0 / torch.sqrt(alpha_t_scalar)) * (x - ((1.0 - alpha_t_scalar) / sigma_t) * eps_hat)
+            noise = torch.randn_like(x) if t_val > 0 else torch.zeros_like(x)
+            x = mu + torch.sqrt(beta_t) * noise
 
-    return (x.clamp(-1,1) + 1) / 2  # [0,1]
+    return (x.clamp(-1, 1) + 1) / 2  # [0,1]
+
 
 @torch.no_grad()
 def sample_epsilon_conditional_cfg(
-    model,
-    x_cond,
-    T=T,
+    model: nn.Module,
+    x_cond: torch.Tensor,
+    T: int = T,
     guidance_scale: float = 2.5,
     timesteps=None,
-    to_image=True,
-):
+    to_image: bool = True,
+) -> torch.Tensor:
     """
     Classifier-free guidance sampler for ε-prediction models (DDPM update).
 
@@ -318,72 +359,77 @@ def sample_epsilon_conditional_cfg(
       - alphas           (len T) where alphas = 1 - betas
       - alphas_cumprod   (len T) ᾱ_t = ∏_{i<=t} α_i
     """
+    if x_cond.ndim != 4 or x_cond.size(0) == 0:
+        raise ValueError(f"x_cond must be a non-empty 4D tensor [B, C, H, W], got {tuple(x_cond.shape)}")
     device = x_cond.device
+    betas_dev, alphas_dev, alphas_cumprod_dev = _schedule_tensors(device, T)
     B = x_cond.size(0)
     x = torch.randn_like(x_cond)
 
-    # default schedule: T-1, ..., 0
     if timesteps is None:
         t_schedule = torch.arange(T - 1, -1, -1, device=device)
     else:
         t_schedule = torch.as_tensor(timesteps, device=device).long()
+        if t_schedule.numel() == 0 or (t_schedule < 0).any() or (t_schedule >= len(betas_dev)).any():
+            raise ValueError(f"timesteps must be non-empty with values in [0, {len(betas_dev) - 1}]")
 
-    # handy indexer: take v[t] per-batch and shape to [B,1,1,1]
-    def gather(v, t):  # v: [T], t: [B]
-        return v[t].view(B, 1, 1, 1)
+    def gather(v: torch.Tensor, t_idx: torch.Tensor) -> torch.Tensor:
+        return v[t_idx].view(B, 1, 1, 1)
 
-    for t in t_schedule:
-        t_batch = torch.full((B,), int(t), device=device, dtype=torch.long)
-        t_emb   = get_timestep_embedding(t_batch, EMBED_DIM)
+    with _eval_mode(model):
+        for t in t_schedule:
+            t_val = int(t.item())
+            t_batch = torch.full((B,), t_val, device=device, dtype=torch.long)
+            t_emb = get_timestep_embedding(t_batch, EMBED_DIM)
 
-        # ------- CFG: cond & uncond in ONE forward -------
-        x_cat      = torch.cat([x, x], dim=0)
-        t_emb_cat  = torch.cat([t_emb, t_emb], dim=0)
-        xcond_cat  = torch.cat([x_cond, x_cond], dim=0)
-        flags_cat  = torch.cat([torch.ones(B,1,device=device),  # cond
-                                torch.zeros(B,1,device=device)], dim=0)  # uncond
+            # ------- CFG: cond & uncond in ONE forward -------
+            x_cat = torch.cat([x, x], dim=0)
+            t_emb_cat = torch.cat([t_emb, t_emb], dim=0)
+            xcond_cat = torch.cat([x_cond, x_cond], dim=0)
+            flags_cat = torch.cat([
+                torch.ones(B, 1, device=device),   # cond
+                torch.zeros(B, 1, device=device),  # uncond
+            ], dim=0)
 
-        eps_cat = model(x_cat, t_emb_cat, xcond_cat, flags_cat)  # ε(x_t, t, cond_flag)
-        eps_cond, eps_uncond = eps_cat[:B], eps_cat[B:]
-        eps_hat = eps_uncond + guidance_scale * (eps_cond - eps_uncond)  # ε̂_guided
+            eps_cat = model(x_cat, t_emb_cat, xcond_cat, flags_cat)
+            eps_cond, eps_uncond = eps_cat[:B], eps_cat[B:]
+            eps_hat = eps_uncond + guidance_scale * (eps_cond - eps_uncond)
 
-        # ------- DDPM update (use posterior variance \tilde{β}_t) -------
-        alpha_t       = gather(alphas, t_batch)               # α_t
-        beta_t        = gather(betas, t_batch)                # β_t
-        alpha_bar_t   = gather(alphas_cumprod, t_batch)       # ᾱ_t
-        prev_t        = torch.clamp(t_batch - 1, min=0)
-        alpha_bar_tm1 = gather(alphas_cumprod, prev_t)        # ᾱ_{t-1}
+            # ------- DDPM update (use posterior variance \tilde{β}_t) -------
+            alpha_t = gather(alphas_dev, t_batch)
+            beta_t = gather(betas_dev, t_batch)
+            alpha_bar_t = gather(alphas_cumprod_dev, t_batch)
+            prev_t = torch.clamp(t_batch - 1, min=0)
+            alpha_bar_tm1 = gather(alphas_cumprod_dev, prev_t)
 
-        # mean μ_θ(x_t, t)
-        # μ = (1/√α_t) * ( x_t - (β_t / √(1-ᾱ_t)) * ε̂ )
-        sqrt_one_m_ab = torch.sqrt(1.0 - alpha_bar_t)
-        mu = (x - (beta_t / sqrt_one_m_ab) * eps_hat) / torch.sqrt(alpha_t)
+            sqrt_one_m_ab = torch.sqrt(1.0 - alpha_bar_t)
+            mu = (x - (beta_t / sqrt_one_m_ab) * eps_hat) / torch.sqrt(alpha_t)
 
-        # posterior variance \tilde{β}_t = ((1-ᾱ_{t-1})/(1-ᾱ_t)) * β_t
-        tilde_beta = (1.0 - alpha_bar_tm1) / (1.0 - alpha_bar_t) * beta_t
+            tilde_beta = (1.0 - alpha_bar_tm1) / (1.0 - alpha_bar_t) * beta_t
 
-        # sample next x
-        noise = torch.randn_like(x) if t > 0 else torch.zeros_like(x)
-        x = mu + torch.sqrt(tilde_beta) * noise
+            noise = torch.randn_like(x) if t_val > 0 else torch.zeros_like(x)
+            x = mu + torch.sqrt(tilde_beta) * noise
 
     if to_image:
         return (x.clamp(-1, 1) + 1) / 2.0
     return x
 
-def cosine_timesteps(steps, device, eps=1e-3):
+
+def cosine_timesteps(steps: int, device: torch.device, eps: float = 1e-3) -> torch.Tensor:
+    if steps <= 0:
+        raise ValueError(f"steps must be positive, got {steps}")
     s = torch.linspace(0, 1, steps + 1, device=device)
     return torch.cos((s * (1 - eps)) * (torch.pi / 2))  # 1 -> ~0
 
 
-
 @torch.no_grad()
 def sample_flow_conditional(
-    model,
-    x_cond,
-    steps=100,
-    solver="heun",       # "euler" or "heun"
-    return_range="0_1",  # "0_1" or "minus1_1"
-):
+    model: nn.Module,
+    x_cond: torch.Tensor,
+    steps: int = 100,
+    solver: str = "heun",       # "euler" or "heun"
+    return_range: str = "0_1",  # "0_1" or "minus1_1"
+) -> torch.Tensor:
     """
     Conditional sampling for a flow-matching model (linear path).
 
@@ -397,50 +443,48 @@ def sample_flow_conditional(
     Returns:
         x: generated sample [B, C, H, W]
     """
+    if x_cond.ndim != 4 or x_cond.size(0) == 0:
+        raise ValueError(f"x_cond must be a non-empty 4D tensor [B, C, H, W], got {tuple(x_cond.shape)}")
+    if steps <= 0:
+        raise ValueError(f"steps must be positive, got {steps}")
+    solver_name = solver.lower()
+    if solver_name not in ("euler", "heun"):
+        raise ValueError("solver must be 'euler' or 'heun'")
+    if return_range not in ("0_1", "minus1_1"):
+        raise ValueError("return_range must be '0_1' or 'minus1_1'")
+
     device = x_cond.device
-    model_was_training = model.training
-    model.eval()
 
     # Initial condition: prior at t=1 (standard normal)
     x = torch.randn_like(x_cond)
 
-    # Time grid from 1.0 -> 0.0
-    # ts = torch.linspace(1.0, 0.0, steps + 1, device=device)
-    ts = cosine_timesteps(steps, x_cond.device)
+    # Cosine time grid monotonically decreasing from 1.0 -> ~0.0
+    ts = cosine_timesteps(steps, device)
 
-    for k in range(steps, 0, -1):
-        t_curr = ts[k]          # scalar tensor
-        t_prev = ts[k - 1]
-        dt = t_curr - t_prev  # negative step size (since we go 1 -> 0)
+    with _eval_mode(model):
+        for k in range(steps):
+            t_curr = ts[k]
+            t_next = ts[k + 1]
+            dt = t_next - t_curr  # negative step size as t integrates 1 -> ~0
 
-        # Embed continuous time
-        t_batch = t_curr.expand(x.size(0))
-        t_emb = get_time_embedding_continuous(t_batch, EMBED_DIM)
+            # Embed continuous time
+            t_batch = t_curr.expand(x.size(0))
+            t_emb = get_time_embedding_continuous(t_batch, EMBED_DIM)
 
-        # with autocast(device_type='cuda'):
-        v = model(x, t_emb, x_cond)  # predict velocity
+            v = model(x, t_emb, x_cond)  # predict velocity
 
-        if solver.lower() == "euler":
-            x = x + dt * v
+            if solver_name == "euler":
+                x = x + dt * v
+            else:
+                # Predictor
+                x_pred = x + dt * v
 
-        elif solver.lower() == "heun":
-            # Predictor
-            x_pred = x + dt * v
+                # Corrector: evaluate at (x_pred, t_next)
+                t_batch_next = t_next.expand(x.size(0))
+                t_emb_next = get_time_embedding_continuous(t_batch_next, EMBED_DIM)
+                v_pred = model(x_pred, t_emb_next, x_cond)
 
-            # Corrector: evaluate at (x_pred, t_prev)
-            t_batch_prev = t_prev.expand(x.size(0))
-            t_emb_prev = get_time_embedding_continuous(t_batch_prev, EMBED_DIM)
-            # with autocast(device_type='cuda'):
-            v_pred = model(x_pred, t_emb_prev, x_cond)
-
-            x = x + dt * 0.5 * (v + v_pred)
-
-        else:
-            raise ValueError("solver must be 'euler' or 'heun'")
-
-    # Restore training mode if needed
-    if model_was_training:
-        model.train()
+                x = x + dt * 0.5 * (v + v_pred)
 
     if return_range == "0_1":
         return (x + 1) / 2
