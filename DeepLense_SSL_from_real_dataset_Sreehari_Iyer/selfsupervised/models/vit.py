@@ -34,7 +34,7 @@ class Attention(nn.Module):
         self.proj = nn.Linear(dim, dim)
         self.proj_drop = nn.Dropout(proj_drop)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         B, N, C = x.shape
         qkv = self.qkv(x).reshape(B, N, 3, self.num_heads, C // self.num_heads).permute(2, 0, 3, 1, 4)
         q, k, v = qkv[0], qkv[1], qkv[2]
@@ -63,8 +63,10 @@ def drop_path(x, drop_prob: float = 0., training: bool = False, scale_by_keep: b
     if drop_prob == 0. or not training:
         return x
     keep_prob = 1 - drop_prob
-    shape = (x.shape[0],) + (1,) * (x.ndim - 1)  
-    random_tensor = torch.bernoulli(torch.empty(shape).fill_(keep_prob)).to(x.device)
+    shape = (x.shape[0],) + (1,) * (x.ndim - 1)
+    random_tensor = torch.bernoulli(
+        torch.empty(shape, dtype=x.dtype, device=x.device).fill_(keep_prob)
+    )
     if keep_prob > 0.0 and scale_by_keep:
         random_tensor.div_(keep_prob)
     return x * random_tensor
@@ -141,19 +143,20 @@ class Block(nn.Module):
         )
         self.drop_path2 = DropPath(drop_path_rate) if drop_path_rate > 0. else nn.Identity()
 
+    def _apply_norm(self, norm: nn.Module, x: torch.Tensor) -> torch.Tensor:
+        """Apply token-wise or channel-first BatchNorm1d normalization consistently."""
+        if isinstance(norm, nn.BatchNorm1d):
+            return norm(x.permute(0, 2, 1)).permute(0, 2, 1)
+        return norm(x)
+
     def get_attn(self, x: torch.Tensor) -> torch.Tensor:
-        _, attn = self.attn(self.norm1(x))
+        _, attn = self.attn(self._apply_norm(self.norm1, x))
         return attn
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if isinstance(self.norm1, nn.BatchNorm1d):
-            y, _ = self.attn(self.norm1(x.permute(0, 2, 1)).permute(0, 2, 1))
-            x = x + self.drop_path1(y)
-            x = x + self.drop_path2(self.mlp(self.norm2(x.permute(0, 2, 1)).permute(0, 2, 1)))
-        elif isinstance(self.norm1, nn.LayerNorm):
-            y, _ = self.attn(self.norm1(x))
-            x = x + self.drop_path1(y)
-            x = x + self.drop_path2(self.mlp(self.norm2(x)))
+        y, _ = self.attn(self._apply_norm(self.norm1, x))
+        x = x + self.drop_path1(y)
+        x = x + self.drop_path2(self.mlp(self._apply_norm(self.norm2, x)))
         return x
 
 class VisionTransformer(nn.Module):
@@ -207,6 +210,8 @@ class VisionTransformer(nn.Module):
                         self.image_size, self.patch_size,
                         input_channels, embed_dim,
                     )
+        else:
+            raise ValueError(f"Unsupported patch_embedding_type: {patch_embedding_type!r}")
         self.cls_token = nn.Parameter(torch.zeros(1, 1, embed_dim)) 
         self.num_prefix_tokens = 1 if class_token else 0
         self.use_dense_prediction = use_dense_prediction
@@ -274,32 +279,38 @@ class VisionTransformer(nn.Module):
             nn.init.zeros_(m.bias)
             nn.init.constant_(m.weight, 1.0)
 
-    def interpolate_pos_encoding(self, x, w, h, c=None):
+    def interpolate_pos_encoding(
+        self, x: torch.Tensor, w: int, h: int, c: int = None
+    ) -> torch.Tensor:
+        """Interpolate learned 2D patch positional embeddings to match ``(h, w)`` spatial dimensions."""
         npatch = x.shape[1] - 1
         N = self.pos_embed.shape[1] - 1
-        if npatch == N and w == h:
+        base_h = self.image_size[0] // self.patch_embed.patch_size[0]
+        base_w = self.image_size[1] // self.patch_embed.patch_size[1]
+        h0 = h // self.patch_embed.patch_size[0]
+        w0 = w // self.patch_embed.patch_size[1]
+        if h0 <= 0 or w0 <= 0:
+            raise ValueError(
+                f"Input spatial size ({h}, {w}) is smaller than patch_size {self.patch_embed.patch_size}"
+            )
+        if self.patch_embedding_type == "vit" and npatch == N and h0 == base_h and w0 == base_w:
             return self.pos_embed
         class_pos_embed = self.pos_embed[:, 0]
         patch_pos_embed = self.pos_embed[:, 1:]
-        # print(class_pos_embed.shape)
-        # print(patch_pos_embed.shape)
         dim = x.shape[-1]
-        # print(dim)
-        w0 = w // self.patch_embed.patch_size[1]
-        h0 = h // self.patch_embed.patch_size[0]
-        # we add a small number to avoid floating point error in the interpolation
-        # see discussion at https://github.com/facebookresearch/dino/issues/8
-        w0, h0 = w0 + 0.1, h0 + 0.1
+        # Small offset avoids floating-point truncation error in bicubic scaling.
+        h0_scaled, w0_scaled = h0 + 0.1, w0 + 0.1
         patch_pos_embed = nn.functional.interpolate(
-            patch_pos_embed.reshape(1, int(math.sqrt(N)), int(math.sqrt(N)), dim).permute(0, 3, 1, 2),
-            scale_factor=(w0 / math.sqrt(N), h0 / math.sqrt(N)),
+            patch_pos_embed.reshape(1, base_h, base_w, dim).permute(0, 3, 1, 2),
+            scale_factor=(h0_scaled / base_h, w0_scaled / base_w),
             mode='bicubic',
         )
-        assert int(w0) == patch_pos_embed.shape[-2] and int(h0) == patch_pos_embed.shape[-1]
+        assert int(h0_scaled) == patch_pos_embed.shape[-2] and int(w0_scaled) == patch_pos_embed.shape[-1]
         if self.patch_embedding_type == "vit":
             patch_pos_embed = patch_pos_embed.permute(0, 2, 3, 1).view(1, -1, dim)
-            
         elif self.patch_embedding_type == "channel_vit":
+            if c is None:
+                raise ValueError("Input channel count `c` is required for channel_vit positional encoding")
             patch_pos_embed = patch_pos_embed.permute(0, 2, 3, 1).view(1, 1, -1, dim)
             patch_pos_embed = patch_pos_embed.expand(1, c, -1, dim).reshape(1, -1, dim)
         return torch.cat((class_pos_embed.unsqueeze(0), patch_pos_embed), dim=1)
@@ -318,8 +329,10 @@ class VisionTransformer(nn.Module):
         mask = None
         if isinstance(x, tuple):
             x, mask = x
+        if x.ndim != 4:
+            raise ValueError(f"Expected 4D input tensor [B, C, H, W], got {tuple(x.shape)}")
 
-        B, C, W, H = x.shape
+        B, C, H, W = x.shape
         x = self.patch_embed(x) # patch linear embedding
         # mask image modeling
         if mask is not None:
@@ -337,7 +350,8 @@ class VisionTransformer(nn.Module):
             x = self.norm_layer(x)
         elif isinstance(self.norm_layer, nn.BatchNorm1d):
             x = self.norm_layer(x.permute(0, 2, 1)).permute(0, 2, 1)
-            
-        if self.return_all_tokens:
+
+        use_all_tokens = self.return_all_tokens if return_all_tokens is None else bool(return_all_tokens)
+        if use_all_tokens:
             return x
         return x[:, 0]
