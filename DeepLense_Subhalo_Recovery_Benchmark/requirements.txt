@@ -1,0 +1,7 @@
+numpy>=1.24
+matplotlib>=3.7
+astropy>=5.3
+lenstronomy>=1.11
+# Only needed for the fGAN method
+torch>=2.0
+pytest>=7.0
