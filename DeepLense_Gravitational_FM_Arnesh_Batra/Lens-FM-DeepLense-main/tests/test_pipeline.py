@@ -111,3 +111,23 @@ def test_finetune_and_evaluate(fake_root, tmp_path, task, backbone, adaptation):
     for key, value in summary["test"].items():
         if isinstance(value, float):
             assert reloaded[key] == pytest.approx(value, rel=1e-5, abs=1e-6), key
+
+
+def test_default_run_dir_is_separate_for_each_pretrained_encoder(fake_root, tmp_path):
+    checkpoints = []
+    for method in ("lens_lejepa", "lejepa"):  # both pretraining runs are called "t"
+        checkpoint = pretrain(_pretrain_config(fake_root, tmp_path, method)) / "last_pretrain.pt"
+        copy = tmp_path / f"{method}.pt"
+        copy.write_bytes(checkpoint.read_bytes())
+        checkpoints += [checkpoint, copy]
+    runs = [
+        finetune(
+            FinetuneConfig(
+                data_root=str(fake_root.parent), train_dataset=fake_root.name, test_dataset=None, image_size=32, backbone="vit_tiny",
+                pretrained=str(checkpoint), rank=4, epochs=1, batch_size=8, workers=0, device="cpu", output_dir=str(tmp_path),
+            )
+        )
+        for checkpoint in checkpoints
+    ]
+    assert len(set(runs)) == len(checkpoints)
+    assert [json.loads((run / "config.json").read_text())["pretrained"] for run in runs] == [str(c) for c in checkpoints]

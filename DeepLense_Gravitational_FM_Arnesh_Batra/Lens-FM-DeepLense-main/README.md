@@ -99,7 +99,7 @@ python -m lens_lejepa finetune --config configs/downstream/regression.yaml
 python -m lens_lejepa finetune --config configs/downstream/super_resolution.yaml
 
 # 3. Evaluate any downstream checkpoint on any test set
-python -m lens_lejepa evaluate --checkpoint runs/classification/vit_small_rslora/Model_II_full_seed42/best.pt \
+python -m lens_lejepa evaluate --checkpoint runs/classification/vit_small_rslora/Model_II_full_seed42_lens_lejepa_model_i_seed42/best.pt \
                                --test-root ../datasets/Model_II_test --output metrics.json
 
 # Everything in the paper, then a results table
