@@ -80,14 +80,30 @@ def evaluate(checkpoint_path: str | Path, test_root: str, device_name: str = "cu
     return metrics
 
 
+def _encoder_name(pretrained: str) -> str:
+    """Name of a pretrained encoder, so that runs from different encoders get different directories."""
+    path = Path(pretrained).resolve()
+    if path.name != "last_pretrain.pt":
+        return path.stem
+    method, run = path.parent.parent.name, path.parent.name  # pretrain/<method>/<run_name>/last_pretrain.pt
+    return run if run.startswith(method) else f"{method}_{run}"
+
+
+def _default_run_name(config: FinetuneConfig) -> str:
+    shots = "full" if config.shots is None else f"shots{config.shots}"
+    name = f"{config.train_dataset}_{shots}_seed{config.seed}"
+    if is_encoder(config.backbone) and config.pretrained:
+        name += f"_{_encoder_name(config.pretrained)}"
+    return name
+
+
 def finetune(config: FinetuneConfig) -> Path:
     """Train ``config.task`` and return the run directory."""
     set_seed(config.seed)
     device = resolve_device(config.device)
     task = build_task(config)
-    shots = "full" if config.shots is None else f"shots{config.shots}"
     tag = config.adaptation if is_encoder(config.backbone) else "scratch"
-    run_dir = make_run_dir(config.output_dir, f"{config.task}/{config.backbone}_{tag}", config.run_name or f"{config.train_dataset}_{shots}_seed{config.seed}")
+    run_dir = make_run_dir(config.output_dir, f"{config.task}/{config.backbone}_{tag}", config.run_name or _default_run_name(config))
     write_json(run_dir / "config.json", config_to_dict(config))
 
     train_set, val_set = task.build_datasets()
