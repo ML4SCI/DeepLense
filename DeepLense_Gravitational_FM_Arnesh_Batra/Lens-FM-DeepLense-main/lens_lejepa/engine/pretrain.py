@@ -124,7 +124,7 @@ def pretrain(config: PretrainConfig, resume: str | Path | None = None) -> Path:
         collapse_epochs = state.get("collapse_epochs", 0)
         lr_schedule.step_count = wd_schedule.step_count = state["step"]
         if config.is_masked:
-            loader.collate_fn.iteration = state["step"] - 1
+            loader.collate_fn.iteration = state["step"]
         logger.info("Resumed from %s at epoch %d", resume, start_epoch)
 
     autocast = torch.autocast(device.type, dtype=torch.bfloat16, enabled=config.bf16 and device.type == "cuda")
@@ -153,7 +153,7 @@ def pretrain(config: PretrainConfig, resume: str | Path | None = None) -> Path:
                 done = lr_schedule.step_count - 1
                 ema_update(setup.teacher, setup.encoder, m.ema_start + done * (m.ema_end - m.ema_start) / max(total_steps - 1, 1))
             for key, value in {"loss": loss, **{k: v for k, v in parts.items() if k != "canonical_tokens"}}.items():
-                sums[key] = sums.get(key, 0.0) + float(value)
+                sums[key] = sums.get(key, 0.0) + float(value.detach())
             progress.set_postfix(loss=f"{loss.item():.4f}")
 
         # Diagnostics on the last batch of the epoch: detect representation collapse.

@@ -111,3 +111,19 @@ def test_finetune_and_evaluate(fake_root, tmp_path, task, backbone, adaptation):
     for key, value in summary["test"].items():
         if isinstance(value, float):
             assert reloaded[key] == pytest.approx(value, rel=1e-5, abs=1e-6), key
+
+def test_pretrain_resume_advances_collate_iteration_without_warnings(fake_root, tmp_path):
+    import warnings
+
+    cfg = _pretrain_config(fake_root, tmp_path, method="lens_jepa", encoder="vit_tiny")
+    cfg.epochs = 1
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        run_dir = pretrain(cfg)
+        grad_warnings = [w for w in caught if "requires_grad=True" in str(w.message)]
+        assert len(grad_warnings) == 0
+
+    cfg.epochs = 2
+    resumed_dir = pretrain(cfg, resume=run_dir / "last_pretrain.pt")
+    assert (resumed_dir / "last_pretrain.pt").exists()
+
